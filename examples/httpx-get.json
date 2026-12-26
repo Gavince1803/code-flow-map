@@ -1,0 +1,234 @@
+{
+ "title": "What happens when you call httpx.get()",
+ "summary": "One line of user code crosses three nested loops (auth, redirects, a single request) before a byte reaches the network.",
+ "cards": [
+  {
+   "id": "get",
+   "symbol": "get",
+   "file": "httpx/_api.py",
+   "group": "Public API",
+   "note": "Only a shortcut: it fixes the method and passes everything on. Redirects are off unless you ask for them, unlike in requests.",
+   "hash": "1eb8e2733f7d"
+  },
+  {
+   "id": "request",
+   "symbol": "request",
+   "file": "httpx/_api.py",
+   "group": "Public API",
+   "note": "Opens a client for this one call and closes it on the way out, so two calls in a row never share a connection. That is why the docs push you to a Client of your own.",
+   "hash": "a4aec0199735"
+  },
+  {
+   "id": "client-request",
+   "symbol": "Client.request",
+   "file": "httpx/_client.py",
+   "group": "Client",
+   "note": "Splits the work in two: build a Request with the client's defaults merged in, then send it. You can do both steps yourself.",
+   "hash": "d56172461055"
+  },
+  {
+   "id": "send",
+   "symbol": "Client.send",
+   "file": "httpx/_client.py",
+   "group": "Client",
+   "note": "Reads the whole body before returning, unless you asked for a stream. If reading fails it closes the response first.",
+   "hash": "796ba5a3e409"
+  },
+  {
+   "id": "build-auth",
+   "symbol": "BaseClient._build_request_auth",
+   "file": "httpx/_client.py",
+   "group": "Client",
+   "note": "Always returns an Auth object, even with no credentials. The caller never needs an \"is there auth?\" branch. A user and password in the URL end up here too.",
+   "hash": "0be6fa8263ad"
+  },
+  {
+   "id": "auth-loop",
+   "symbol": "Client._send_handling_auth",
+   "file": "httpx/_client.py",
+   "group": "Three loops",
+   "note": "The outer loop. Auth is a generator: it yields a request, receives the response, and may yield another. That is how digest auth can answer a 401 without the client knowing what digest is.",
+   "hash": "8d1fba9ec138"
+  },
+  {
+   "id": "auth-flow",
+   "symbol": "Auth.sync_auth_flow",
+   "file": "httpx/_auth.py",
+   "group": "Three loops",
+   "note": "The other end of that conversation. It runs in turns with the loop that sends the requests: it stops at each yield until a response comes back.",
+   "hash": "20965709d4cb"
+  },
+  {
+   "id": "redirect-loop",
+   "symbol": "Client._send_handling_redirects",
+   "file": "httpx/_client.py",
+   "group": "Three loops",
+   "note": "The inner loop. The next request is built even when redirects are off: it is left in response.next_request for you to send.",
+   "hash": "fefdbbef7400"
+  },
+  {
+   "id": "build-redirect",
+   "symbol": "BaseClient._build_redirect_request",
+   "file": "httpx/_client.py",
+   "group": "Three loops",
+   "note": "A redirect is a new request, not the same one again: the method, headers and body can all change on the way.",
+   "hash": "5d84b36f7eeb"
+  },
+  {
+   "id": "redirect-headers",
+   "symbol": "BaseClient._redirect_headers",
+   "file": "httpx/_client.py",
+   "group": "Three loops",
+   "note": "Drops the Authorization header when the redirect leaves the origin, so your credentials do not travel to another site. Going from HTTP to HTTPS on the same host is the exception.",
+   "hash": "70ea799543a1"
+  },
+  {
+   "id": "single",
+   "symbol": "Client._send_single_request",
+   "file": "httpx/_client.py",
+   "group": "Network",
+   "note": "One request, one response. From here on the client does not know who does the sending: it only holds something with a handle_request method.",
+   "hash": "062698e93e48"
+  },
+  {
+   "id": "pick",
+   "symbol": "Client._transport_for_url",
+   "file": "httpx/_client.py",
+   "group": "Network",
+   "note": "Proxies and mounted transports are chosen here, by URL. The first pattern that matches wins, and they were sorted when the client was created.",
+   "hash": "a20d0d17a5b1"
+  },
+  {
+   "id": "transport",
+   "symbol": "HTTPTransport.handle_request",
+   "file": "httpx/_transports/default.py",
+   "group": "Network",
+   "note": "The border with httpcore, the library that opens the sockets. Everything is translated on the way in and on the way out, errors included.",
+   "hash": "e8ed06cc8d95"
+  }
+ ],
+ "edges": [
+  {
+   "from": "get",
+   "to": "request",
+   "at": "return request("
+  },
+  {
+   "from": "request",
+   "to": "client-request",
+   "at": "return client.request(",
+   "label": "one-off client",
+   "proof": [
+    {
+     "file": "httpx/_api.py",
+     "text": "with Client(",
+     "line": 102
+    }
+   ]
+  },
+  {
+   "from": "client-request",
+   "to": "send",
+   "at": "return self.send("
+  },
+  {
+   "from": "send",
+   "to": "build-auth",
+   "at": "self._build_request_auth("
+  },
+  {
+   "from": "send",
+   "to": "auth-loop",
+   "at": "self._send_handling_auth("
+  },
+  {
+   "from": "auth-loop",
+   "to": "auth-flow",
+   "at": "auth.sync_auth_flow(request)",
+   "label": "takes turns"
+  },
+  {
+   "from": "auth-loop",
+   "to": "redirect-loop",
+   "at": "self._send_handling_redirects("
+  },
+  {
+   "from": "redirect-loop",
+   "to": "single",
+   "at": "self._send_single_request(request)"
+  },
+  {
+   "from": "redirect-loop",
+   "to": "build-redirect",
+   "at": "self._build_redirect_request("
+  },
+  {
+   "from": "build-redirect",
+   "to": "redirect-headers",
+   "at": "self._redirect_headers("
+  },
+  {
+   "from": "single",
+   "to": "pick",
+   "at": "self._transport_for_url("
+  },
+  {
+   "from": "single",
+   "to": "transport",
+   "at": "transport.handle_request(request)",
+   "label": "default transport",
+   "proof": [
+    {
+     "file": "httpx/_client.py",
+     "text": "return HTTPTransport("
+    }
+   ]
+  }
+ ],
+ "quiz": [
+  {
+   "q": "You call httpx.get() ten times in a loop against the same host. How many clients are created?",
+   "options": [
+    "One, reused by the module",
+    "Ten, one per call",
+    "None, get() talks to the transport directly"
+   ],
+   "answer": 1,
+   "why": "request() opens a Client in a with block and closes it when the call ends.",
+   "card": "request"
+  },
+  {
+   "q": "The server answers 302 and you did not pass follow_redirects. What do you get?",
+   "options": [
+    "An exception",
+    "The final page",
+    "The 302 itself, with the next request ready in next_request"
+   ],
+   "answer": 2,
+   "why": "The next request is built either way. With redirects off, it is stored in the response and the loop returns.",
+   "card": "redirect-loop"
+  },
+  {
+   "q": "You send an Authorization header and get redirected to another site. Does the header go with you?",
+   "options": [
+    "No, it is removed",
+    "Yes, headers are copied as they are",
+    "Only if the method is GET"
+   ],
+   "answer": 0,
+   "why": "When the origin changes, Authorization is dropped, except for a direct HTTP to HTTPS redirect.",
+   "card": "redirect-headers"
+  },
+  {
+   "q": "You want a new auth scheme that needs a second request after a 401. Where do you write it?",
+   "options": [
+    "In Client._send_handling_auth",
+    "In a transport",
+    "In an Auth subclass that yields twice"
+   ],
+   "answer": 2,
+   "why": "The client only runs the generator. Each extra yield is an extra request, and the loop does not change.",
+   "card": "auth-loop"
+  }
+ ]
+}

@@ -1,0 +1,344 @@
+import json, pathlib, sys
+import pytest
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent / "scripts"))
+import cfm
+
+
+def repo(tmp_path, **files):
+    for name, text in files.items():
+        p = tmp_path / name.replace("__", "/", 1).replace("_DOT_", ".")
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(text)
+    return cfm.Repo(tmp_path)
+
+
+def go(r, caller, name):
+    c = next(c for c in r.calls if c.caller and c.caller.qual == caller and c.name == name)
+    return c.level, sorted(t.qual for t in c.targets)
+
+
+# one small program per language: run() calls helper()
+BASIC = {
+    "py": "def helper():\n    pass\n\ndef run():\n    helper()\n",
+    "js": "function helper() {}\nfunction run() { helper(); }\n",
+    "ts": "const helper = (): void => {};\nexport function run() { helper(); }\n",
+    "tsx": "const Helper = () => null;\nexport const run = () => <Helper />;\n",
+    "go": "package a\nfunc helper() {}\nfunc run() { helper() }\n",
+    "rs": "fn helper() {}\nfn run() { helper(); }\n",
+    "php": "<?php\nfunction helper() {}\nfunction run() { helper(); }\n",
+    "rb": "def helper(x)\nend\ndef run\n  helper(1)\nend\n",
+    "java": "class A {\n  void helper() {}\n  void run() { helper(); }\n}\n",
+    "cs": "class A {\n  void helper() {}\n  void run() { helper(); }\n}\n",
+}
+
+
+@pytest.mark.parametrize("ext", BASIC)
+def test_every_language(tmp_path, ext):
+    r = repo(tmp_path, **{f"src__a_DOT_{ext}": BASIC[ext]})
+    c = next(c for c in r.calls if c.name.lower() == "helper")
+    assert c.caller.name == "run" and [t.name.lower() for t in c.targets] == ["helper"] and c.level != "external"
+
+
+def test_java_overloads_and_interfaces(tmp_path):
+    r = repo(tmp_path, s__I_DOT_java="interface I { void go(int a); }", s__X_DOT_java="class X implements I { public void go(int a) {} }",
+             s__Y_DOT_java="class Y implements I { public void go(int a) {} }",
+             s__M_DOT_java="class M {\n  I i;\n  void f(int a) {}\n  void f(int a, int b) {}\n  void run() { i.go(1); f(1, 2); }\n}")
+    assert go(r, "M.run", "go") == ("dispatch", ["X.go", "Y.go"])
+    c = next(c for c in r.calls if c.name == "f")
+    assert c.level == "exact" and c.targets[0].start == 4
+
+
+def test_library_type_is_not_ours(tmp_path):
+    r = repo(tmp_path, s__N_DOT_java="class Entry { String getKey() { return null; } }",
+             s__M_DOT_java="class M { void run(Map.Entry<String, String> e) { e.getKey(); } }")
+    assert go(r, "M.run", "getKey") == ("external", [])
+
+
+def test_typescript_imports_choose_the_file(tmp_path):
+    r = repo(tmp_path, src__a_DOT_ts="export function save() {}", src__b_DOT_ts="export function save() {}",
+             src__m_DOT_ts='import { save as keep } from "./b";\nexport function run() { keep(); }')
+    c = next(c for c in r.calls if c.name == "keep")
+    assert c.level == "exact" and c.targets[0].file == "src/b.ts"
+
+
+def test_function_inside_several_wrappers(tmp_path):
+    r = repo(tmp_path, s__a_DOT_ts="const load = () => 1;\nexport const POST = route(once(async () => { load(); }));\n")
+    assert r.find("POST")[0].kind == "func" and go(r, "POST", "load") == ("exact", ["load"])
+
+
+def test_local_functions_stay_local(tmp_path):
+    r = repo(tmp_path, t__a_DOT_ts="it('a', () => {\n  const go = () => 1;\n  go();\n});\nit('b', () => {\n  const go = () => 2;\n  go();\n});\n")
+    assert [(c.line, c.targets[0].start) for c in r.calls if c.name == "go"] == [(3, 2), (7, 6)]
+
+
+def test_unknown_receiver_is_only_a_guess(tmp_path):
+    r = repo(tmp_path, a__a_DOT_py="class Box:\n    def add(self, x): pass\n\ndef run(things):\n    things.add(1)\n")
+    assert go(r, "run", "add") == ("guess", ["Box.add"])
+
+
+@pytest.fixture
+def flow(tmp_path):
+    r = repo(tmp_path, a__a_DOT_py="def one():\n    two()\n\ndef two():\n    HOOKS['x']()\n\ndef three():\n    pass\n\nHOOKS = {'x': three}\n")
+
+    def load(edge, **extra):
+        cards = [{"id": i, "symbol": i} for i in ("one", "two", "three")]
+        (tmp_path / "f.json").write_text(json.dumps({"title": "t", "cards": cards, "edges": [edge], **extra}))
+        return cfm.load_flow(r, tmp_path / "f.json")
+    return load
+
+
+def test_true_arrow_is_exact(flow):
+    f, errors, _ = flow({"from": "one", "to": "two", "at": "two()"})
+    assert not errors and f["edges"][0]["trust"] == "exact"
+
+
+def test_false_arrow_is_refused(flow):
+    assert "nothing in the code links" in flow({"from": "one", "to": "three", "at": "two()"})[1][0]
+
+
+def test_invented_text_is_refused(flow):
+    assert "is not in the code" in flow({"from": "one", "to": "two", "at": "launch()"})[1][0]
+
+
+def test_dynamic_link_needs_a_real_quote(flow):
+    e = {"from": "two", "to": "three", "at": "HOOKS['x']()"}
+    assert flow(dict(e))[1]
+    assert "proof not found" in flow({**e, "proof": [{"file": "a/a.py", "text": "nope"}]})[1][0]
+    f, errors, _ = flow({**e, "proof": [{"file": "a/a.py", "text": "{'x': three}"}]})
+    assert not errors and f["edges"][0]["trust"] == "proof"
+    assert flow({**e, "unsure": True})[0]["edges"][0]["trust"] == "unsure"
+
+
+def test_diff_finds_users_and_missing_tests(tmp_path, capsys):
+    import subprocess
+    g = lambda *a: subprocess.run(["git", "-C", str(tmp_path), "-c", "user.name=t", "-c", "user.email=t@t", *a], check=True, capture_output=True)
+    repo(tmp_path, a__a_DOT_py="def low():\n    return 1\n\ndef top():\n    return low()\n\ndef alone():\n    return 1\n",
+         tests__test_a_DOT_py="from a.a import top\n\ndef test_top():\n    top()\n")
+    g("init", "-q"); g("add", "."); g("commit", "-qm", "x")
+    (tmp_path / "a/a.py").write_text("def low():\n    return 2\n\ndef top():\n    return low()\n\ndef alone():\n    return 2\n")
+    r, out = cfm.Repo(tmp_path), tmp_path / "d.json"
+    cfm.cmd_diff(r, type("A", (), {"base": "HEAD", "max": 9, "out": str(out)}))
+    text = capsys.readouterr().out
+    assert "2 functions changed" in text and "1 test files reach it" in text and "no test seen calling it" in text
+    flow, errors, _ = cfm.load_flow(r, out)
+    by = {c["id"]: c for c in flow["cards"]}
+    assert not errors and by["low"]["changed"] == [2] and "changed" not in by["top"] and flow["edges"][0]["trust"] == "exact"
+
+
+def test_diff_reports_removed_class_and_removed_lines(tmp_path, capsys):
+    commit(tmp_path, m_DOT_py="class Mailer:\n    pass\n", c_DOT_py="LIMIT = 10\nMAX = 5\n",
+           app_DOT_py="from m import Mailer\n\ndef go():\n    return Mailer()\n")
+    (tmp_path / "m.py").write_text("X = 1\n")
+    (tmp_path / "c.py").write_text("MAX = 6\n")
+    out = diff(tmp_path, capsys)
+    assert "REMOVED Mailer" in out and "app.py:4" in out and "- 1: LIMIT = 10" in out and "+ 1: MAX = 6" in out
+
+
+def test_check_fails_when_noted_code_changes(tmp_path, capsys):
+    r = repo(tmp_path, a_DOT_py="def pay(x):\n    return x > 0\n")
+    f = tmp_path / "f.json"
+    f.write_text(json.dumps({"cards": [{"id": "pay", "symbol": "pay", "note": "n"}]}))
+    cfm.cmd_check(r, args(flows=[str(f)]))
+    assert "not stamped" in capsys.readouterr().out
+    cfm.cmd_stamp(r, args(flows=[str(f)]))
+    cfm.cmd_check(cfm.Repo(tmp_path), args(flows=[str(f)]))
+    (tmp_path / "a.py").write_text("def pay(x):\n    return x != 0\n")
+    with pytest.raises(SystemExit):
+        cfm.cmd_check(cfm.Repo(tmp_path), args(flows=[str(f)]))
+    assert "code changed since" in capsys.readouterr().err
+
+
+def test_bare_secrets_in_config_files(tmp_path):
+    r = repo(tmp_path, app_DOT_yml="db:\n  password: hunter2hunter2\n  token_ttl: true\n  secret: ${VAULT}\n")
+    (tmp_path / "f.json").write_text(json.dumps({"cards": [{"id": "a", "file": "app.yml", "ranges": [[1, 4]]}]}))
+    flow, errors, _ = cfm.load_flow(r, tmp_path / "f.json")
+    text = "\n".join(t for _, t in flow["cards"][0]["code"])
+    assert not errors and "hunter2" not in text and "true" in text and "${VAULT}" in text
+
+
+def test_broken_flow_gets_a_message(tmp_path):
+    for bad in ("{oops", "[]", '{"cards": []}'):
+        (tmp_path / "f.json").write_text(bad)
+        with pytest.raises(SystemExit, match="f.json"):
+            cfm.load_flow(None, tmp_path / "f.json")
+
+
+def test_quiz_is_checked(flow):
+    q = [{"q": "?", "options": ["a"], "answer": 3, "card": "one"}]
+    assert flow({"from": "one", "to": "two", "at": "two()"}, quiz=q)[1]
+
+
+def test_cannot_read_outside_or_secrets(tmp_path):
+    (tmp_path / "secret.txt").write_text("x")
+    r = repo(tmp_path / "r", a__a_DOT_py="x = 1\n", a___DOT_env="KEY=1\n")
+    assert r.text("../secret.txt") is None and r.text("a/.env") is None
+
+
+def test_page_escapes_code(tmp_path):
+    r = repo(tmp_path, a__a_DOT_js="function run() { return '</script><i>'; }\n")
+    (tmp_path / "f.json").write_text(json.dumps({"title": "<x>", "cards": [{"id": "run", "symbol": "run"}], "edges": []}))
+    out = tmp_path / "o.html"
+    cfm.cmd_build(r, type("A", (), {"flows": [str(tmp_path / "f.json")], "out": str(out), "lang": "en", "name": None, "editor": False}))
+    page = out.read_text()
+    assert "</script><i>" not in page and "<title>&lt;x&gt;</title>" in page
+
+
+def commit(tmp_path, **files):
+    import subprocess
+    repo(tmp_path, **files)
+    for a in (["init", "-q"], ["add", "."], ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "x"]):
+        subprocess.run(["git", "-C", str(tmp_path), *a], check=True, capture_output=True)
+
+
+def args(**k):
+    return type("A", (), {"base": "HEAD", "max": 9, "out": None, "file": None, "limit": 3, "lines": 80, "depth": 3, **k})
+
+
+def diff(tmp_path, capsys):
+    cfm.cmd_diff(cfm.Repo(tmp_path), args())
+    return capsys.readouterr().out
+
+
+def test_every_command_runs(tmp_path, capsys):
+    r = repo(tmp_path, a__a_DOT_py="def low():\n    return 1\n\ndef main():\n    return low()\n")
+    cfm.cmd_overview(r, args())
+    cfm.cmd_show(r, args(symbol="low"))
+    cfm.cmd_impact(r, args(symbol="low"))
+    cfm.cmd_path(r, args(start="main", end="low"))
+    cfm.cmd_draft(r, args(symbol="main", out=str(tmp_path / "f.json")))
+    cfm.cmd_check(r, args(flows=[str(tmp_path / "f.json")]))
+    out = capsys.readouterr().out
+    assert "Most used" in out and "low (a/a.py)" in out and "checked at both ends" in out
+
+
+def test_diff_reports_removed_function_still_called(tmp_path, capsys):
+    commit(tmp_path, auth_DOT_py="def check(u):\n    return u\n\ndef helper():\n    return 1\n",
+           app_DOT_py="from auth import check\n\ndef view(u):\n    return check(u)\n")
+    (tmp_path / "auth.py").write_text("def helper():\n    return 1\n")
+    out = diff(tmp_path, capsys)
+    assert "REMOVED check" in out and "view (app.py:4)" in out and "0 functions changed and 1 removed" in out
+    (tmp_path / "auth.py").unlink()
+    assert "REMOVED helper" in diff(tmp_path, capsys)
+
+
+def test_diff_reports_changes_outside_functions(tmp_path, capsys):
+    commit(tmp_path, a_DOT_py="MAX = 5\n\ndef f(n):\n    return n < MAX\n")
+    (tmp_path / "a.py").write_text("MAX = 500\n\ndef f(n):\n    return n < MAX\n")
+    out = diff(tmp_path, capsys)
+    assert "Changed outside any function" in out and "1: MAX = 500" in out
+
+
+def test_diff_ignores_git_prefix_settings_and_reads_accents(tmp_path, capsys):
+    import subprocess
+    commit(tmp_path, **{"cálculo_DOT_py": "def f():\n    a = 1\n    return a\n"})
+    subprocess.run(["git", "-C", str(tmp_path), "config", "diff.mnemonicprefix", "true"], check=True)
+    (tmp_path / "cálculo.py").write_text("def f():\n    return a\n")  # only a removed line
+    assert "1 functions changed" in diff(tmp_path, capsys)
+
+
+def test_quote_that_does_not_name_the_destination_warns(flow, capsys):
+    e = {"from": "two", "to": "three", "at": "HOOKS['x']()"}
+    for text in ("pass", "def three():"):
+        f, errors, _ = flow({**e, "proof": [{"file": "a/a.py", "text": text}]})
+        assert not errors and f["edges"][0]["trust"] == "proof" and "no quote names three" in capsys.readouterr().err
+    flow({**e, "proof": [{"file": "a/a.py", "text": "{'x': three}"}]})
+    assert "no quote names" not in capsys.readouterr().err
+
+
+def test_routes_and_variable_names_are_not_secrets():
+    for line in ('mcpTokens: "/api/mcp-tokens",', 'API_KEY: "REVENUECAT_API_KEY",', 'x ? "new-password" : "current-password"'):
+        assert cfm.redact(line, [0]) == line
+    assert "hunter2hunter" not in cfm.redact('"password": "hunter2hunter"', [0])
+
+
+def test_secrets_never_reach_the_page(tmp_path):
+    key = "sk-" + "FAKE1234567890"
+    r = repo(tmp_path, a_DOT_py=f'API_KEY = "{key}"\nDB = "postgres://me:hunter2pass@host/db"\ntoken = load_token()\n', _DOT_npmrc="x=1\n", credentials_DOT_json="{}\n")
+    assert r.text(".npmrc") is None and r.text("credentials.json") is None
+    (tmp_path / "f.json").write_text(json.dumps({"title": "t", "cards": [{"id": "a", "file": "a.py", "ranges": [[1, 3]]}], "edges": []}))
+    cfm.cmd_build(r, args(flows=[str(tmp_path / "f.json")], out=str(tmp_path / "o.html"), lang="en", name=None, editor=False))
+    page = (tmp_path / "o.html").read_text()
+    assert key not in page and "hunter2pass" not in page and "load_token()" in page
+
+
+def test_python_overload_stubs_are_not_the_target(tmp_path):
+    r = repo(tmp_path, a_DOT_py="from typing import overload\n\n@overload\ndef f(x: int) -> int: ...\n@overload\ndef f(x: str) -> str: ...\ndef f(x):\n    return x\n\ndef run():\n    f(1)\n")
+    c = next(c for c in r.calls if c.name == "f")
+    assert c.level == "exact" and c.targets[0].start == 7
+
+
+def test_creating_an_object_reaches_its_constructor(tmp_path):
+    r = repo(tmp_path, a_DOT_py="class Base:\n    def __init__(self):\n        pass\n\nclass Kid(Base):\n    pass\n", tests__test_a_DOT_py="from a import Kid\n\ndef test_kid():\n    Kid()\n")
+    assert cfm.tests_of(r, r.one("Base.__init__")[0]) == (["tests/test_a.py"], [])
+
+
+def test_properties_decorators_and_handed_functions_count_as_use(tmp_path):
+    r = repo(tmp_path, a_DOT_py="class Box:\n    @property\n    def size(self):\n        return 1\n\n    def show(self):\n        return self.size\n\ndef deco(f):\n    return f\n\ndef cb():\n    pass\n\n@deco\ndef run(go):\n    go(key=cb)\n")
+    assert go(r, "Box.show", "size") == ("exact", ["Box.size"])
+    assert go(r, "run", "cb") == ("exact", ["cb"])
+    assert any(c.name == "deco" and c.level == "exact" for c in r.calls)
+
+
+def test_parameter_hides_the_function_of_the_same_name(tmp_path):
+    r = repo(tmp_path, a_DOT_py="def send():\n    pass\n\ndef run(send):\n    send()\n", b_DOT_ts="function find() {}\nclass A { find() { return find(); } }\n")
+    assert go(r, "run", "send") == ("external", [])
+    assert go(r, "A.find", "find") == ("exact", ["find"])
+
+
+def test_same_class_name_in_two_files(tmp_path):
+    r = repo(tmp_path, v3_DOT_ts="export class Type { parse() {} run() { this.parse(); } }", v4_DOT_ts="export class Type { parse() {} }",
+             use_DOT_ts="import { Type } from './v4';\nfunction go(t: Type) { t.parse(); }\n")
+    file = lambda q: next(c.targets[0].file for c in r.calls if c.name == "parse" and c.caller.qual == q and c.level == "exact")
+    assert file("Type.run") == "v3.ts" and file("go") == "v4.ts"
+
+
+def test_type_of_a_chained_result_is_unknown(tmp_path):
+    r = repo(tmp_path, a_DOT_py="class Spec:\n    def has(self): pass\n    def rng(self): pass\n\nclass Range:\n    def has(self): pass\n\ndef run():\n    x = Spec().rng()\n    x.has()\n")
+    assert go(r, "run", "has")[0] == "guess"
+
+
+def test_go_library_type_and_bare_calls(tmp_path):
+    r = repo(tmp_path, go_DOT_mod="module x.com/m\n", a_DOT_go='package m\nimport "net/http"\ntype Handler struct{}\nfunc (h Handler) Serve() {}\nfunc Mark() {}\nfunc (h Handler) Mark() { Mark() }\nfunc run(n http.Handler) { n.Serve() }\n')
+    assert go(r, "run", "Serve") == ("external", [])
+    assert go(r, "Handler.Mark", "Mark") == ("exact", ["Mark"])
+
+
+def test_private_js_method_can_be_named(tmp_path):
+    r = repo(tmp_path, a_DOT_js="class A { #go() {} run() { this.#go(); } }\n")
+    assert r.one("A.#go")[1] is None and r.one("A#run")[1] is None and go(r, "A.run", "#go")[0] == "exact"
+
+
+PY = "def used(x):\n    if x:\n        return 1\n    return 2\n\ndef unused():\n    return 3\n"
+REPORTS = {
+    "json": json.dumps({"files": {"src/a.py": {"executed_lines": [1, 2, 3, 6], "missing_lines": [4, 7]}}}),
+    "lcov": "SF:/ci/build/src/a.py\nDA:1,1\nDA:2,1\nDA:3,1\nDA:4,0\nDA:6,1\nDA:7,0\nend_of_record\n",
+    "cobertura": '<coverage><class filename="a.py"><lines>' + "".join(f'<line number="{n}" hits="{h}"/>' for n, h in ((1, 1), (2, 1), (3, 1), (4, 0), (6, 1), (7, 0))) + "</lines></class></coverage>",
+    "jacoco": '<report><package name="src"><sourcefile name="a.py">' + "".join(f'<line nr="{n}" mi="0" ci="{h}"/>' for n, h in ((2, 1), (3, 4), (4, 0), (7, 0))) + "</sourcefile></package></report>",
+    "go": "mode: set\nx.com/m/src/a.py:2.1,3.9 2 1\nx.com/m/src/a.py:4.1,4.9 1 0\nx.com/m/src/a.py:7.1,7.9 1 0\n",
+}
+
+
+@pytest.mark.parametrize("kind", REPORTS)
+def test_coverage_formats_agree(tmp_path, kind):
+    r = repo(tmp_path, src__a_DOT_py=PY)
+    (tmp_path / "cov").write_text(REPORTS[kind])
+    cov = cfm.read_coverage(r, tmp_path / "cov")
+    assert cfm.ran(cov, r.one("used")[0]) == (2, 3) and cfm.ran(cov, r.one("unused")[0]) == (0, 1)
+
+
+def test_coverage_that_does_not_fit_is_refused(tmp_path):
+    r = repo(tmp_path, src__a_DOT_py=PY)
+    for bad in ("hello", "{}", "SF:other.py\nDA:1,1\n", "<!DOCTYPE x [<!ENTITY a 'b'>]><x/>"):
+        (tmp_path / "cov").write_text(bad)
+        with pytest.raises(SystemExit):
+            cfm.read_coverage(r, tmp_path / "cov")
+
+
+def test_diff_uses_coverage(tmp_path, capsys):
+    commit(tmp_path, src__a_DOT_py=PY)
+    (tmp_path / "src/a.py").write_text(PY.replace("return 3", "return 30").replace("return 2", "return 20"))
+    (tmp_path / "cov").write_text(REPORTS["lcov"])
+    cfm.cmd_diff(cfm.Repo(tmp_path), args(coverage=str(tmp_path / "cov")))
+    out = capsys.readouterr().out
+    assert "NOT RUN BY THE TESTS" in out and "tests run 2 of its 3 lines, 0 of the 1 changed" in out and "1 changed functions are not run" in out
