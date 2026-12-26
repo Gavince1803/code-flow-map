@@ -1394,4 +1394,7 @@ def main():
 
 
 if __name__ == "__main__":
+    import signal
+    if hasattr(signal, "SIGPIPE"):  # `cfm.py overview | head` ends quietly
+        signal.signal(signal.SIGPIPE, signal.SIG_DFL)
     main()
