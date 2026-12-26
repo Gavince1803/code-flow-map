@@ -201,23 +201,34 @@
    "q": "The server answers 302 and you did not pass follow_redirects. What do you get?",
    "options": [
     "An exception",
-    "The final page",
-    "The 302 itself, with the next request ready in next_request"
+    "The final page, as in requests",
+    "The 302 itself, unfollowed"
    ],
    "answer": 2,
    "why": "The next request is built either way. With redirects off, it is stored in the response and the loop returns.",
    "card": "redirect-loop"
   },
   {
-   "q": "You send an Authorization header and get redirected to another site. Does the header go with you?",
-   "options": [
-    "No, it is removed",
-    "Yes, headers are copied as they are",
-    "Only if the method is GET"
-   ],
-   "answer": 0,
-   "why": "When the origin changes, Authorization is dropped, except for a direct HTTP to HTTPS redirect.",
+   "q": "Users report that their token leaks to another site after a redirect. Point at the card where you would look first.",
+   "answer": "redirect-headers",
+   "why": "This is where the headers of the new request are decided. Authorization is dropped when the origin changes, except for a direct HTTP to HTTPS redirect.",
    "card": "redirect-headers"
+  },
+  {
+   "q": "Which of these can happen inside a single httpx.get()?",
+   "options": [
+    "Two requests, because the server asked for digest auth",
+    "A request built but never sent",
+    "A connection reused from the previous httpx.get()",
+    "Reading the whole body before you see the response"
+   ],
+   "answer": [
+    0,
+    1,
+    3
+   ],
+   "why": "Auth may yield again, a redirect you did not follow is left in next_request, and send() reads the body unless you stream. Each get() opens and closes its own client.",
+   "card": "request"
   },
   {
    "q": "You want a new auth scheme that needs a second request after a 401. Where do you write it?",
@@ -229,6 +240,35 @@
    "answer": 2,
    "why": "The client only runs the generator. Each extra yield is an extra request, and the loop does not change.",
    "card": "auth-loop"
+  },
+  {
+   "q": "Explain why auth is a generator and not a function that adds a header.",
+   "points": [
+    "Some schemes need the server's answer before they can build the next request",
+    "The generator yields a request and receives its response, as many times as it needs",
+    "The client runs the loop without knowing which scheme it is",
+    "Adding a scheme does not change the client"
+   ],
+   "why": "The generator turns a conversation into straight-line code, and keeps the sending in one place.",
+   "card": "auth-loop"
+  }
+ ],
+ "terms": [
+  {
+   "term": "generator",
+   "means": "A Python function that pauses at each yield and continues later. The caller can send a value back in, which is how auth receives the response."
+  },
+  {
+   "term": "digest auth",
+   "means": "A login scheme where the server first answers 401 with a challenge, and the client repeats the request with a hash made from it."
+  },
+  {
+   "term": "origin",
+   "means": "Scheme, host and port together. If any of the three changes, it is another origin."
+  },
+  {
+   "term": "transport",
+   "means": "The object that really sends a request. Swapping it lets you use a proxy, or a fake one in tests."
   }
  ]
 }

@@ -699,6 +699,28 @@ class Repo:
 
 
 # ---------- commands for exploring
+def brief(r, f):
+    """Shortest ending of a path that no other file shares: agents pay for every repeated folder."""
+    if not hasattr(r, "_brief"):
+        names, r._brief = collections.Counter(), {}
+        for g in r.imports:
+            p = g.split("/")
+            names.update("/".join(p[-n:]) for n in range(1, len(p) + 1))
+        for g in r.imports:
+            p = g.split("/")
+            r._brief[g] = next(("/".join(p[-n:]) for n in range(1, len(p) + 1) if names["/".join(p[-n:])] == 1), g)
+    return r._brief.get(f, f)
+
+
+def at(r, s):
+    f = brief(r, s.file)
+    return f"{s.qual}@{s.start}" if f.split(".")[0] == s.qual.split(".")[0] else f"{s.qual} ({f}:{s.start})"  # the class already names the file
+
+
+def by(r, c):
+    return f"{c.caller.qual if c.caller else '(top level)'} ({brief(r, c.file)}:{c.line})"
+
+
 def where(c):
     return f"{c.caller.qual if c.caller else '(top level)'} ({c.file}:{c.line})"
 
@@ -719,16 +741,16 @@ def cmd_overview(r, a):
     ent = [s for s in r.syms if not TESTS.search(s.file) and s.kind == "func" and (s.name in ("main", "Main") or
            re.search(r"(^|/)(route|page|middleware|proxy)\.[jt]sx?$", s.file) and s.name in ("GET", "POST", "PUT", "PATCH", "DELETE", "middleware", "proxy") or
            re.match(r"\s*@(\w+\.)?(route|get|post|put|delete|patch|command|cli|task|app|GetMapping|PostMapping|RequestMapping|Scheduled|EventListener)\b", (r.lines[s.file][s.start - 1:s.start] or [""])[0]))]
-    for s in ent[:40]:
-        print("  " + s.ref)
-    if len(ent) > 40:
-        print(f"  ... and {len(ent) - 40} more")
+    for s in ent[:25]:
+        print("  " + at(r, s))
+    if len(ent) > 25:
+        print(f"  ... and {len(ent) - 25} more")
     print("\nMost used:")
     used = collections.defaultdict(set)  # overloads count together
     for (f, q, _), cs in r.callers.items():
         used[f, q] |= {(c.file, c.line) for c in cs if c.level != "guess" and not TESTS.search(c.file)}
     for n, (f, q) in sorted(((len(v), k) for k, v in used.items()), reverse=True)[:15]:
-        print(f"  {n:5} {q} ({f})")
+        print(f"  {n:5} {q} ({brief(r, f)})")
     dyn = [f for f in r.all_files if re.search(r"META-INF/services/|spring\.factories|entry_points|plugin\.(json|ya?ml)$|urls\.py$|routes?\.(rb|php|ya?ml)$", f)]
     if dyn:
         print("\nFiles that wire code by configuration (read them, no call shows these links):")
@@ -736,29 +758,50 @@ def cmd_overview(r, a):
 
 
 def cmd_show(r, a):
-    got = r.find(a.symbol, a.file)
-    if not got:
-        near = [s.ref for s in r.syms if a.symbol.lower().split(".")[-1] in s.name.lower()][:8]
-        sys.exit(f"'{a.symbol}' not found." + (" Similar: " + "; ".join(near) if near else ""))
-    if len(got) > a.limit:
-        print(f"{len(got)} matches, showing {a.limit}. All: " + "; ".join(s.ref for s in got[:30]) + "\n")
-    for s in got[:a.limit]:
-        print(f"=== {s.ref}" + (f"  extends/implements {', '.join(s.bases)}" if s.bases else ""))
-        for i in range(s.start, min(s.end, s.start + a.lines) + 1):
-            print(f"{i:5} {r.lines[s.file][i - 1]}")
-        if s.end > s.start + a.lines:
-            print(f"      ... until line {s.end}")
+    given = a.symbol if isinstance(a.symbol, list) else [a.symbol]
+    missing = []
+    for want in given:
+        got = r.find(want, a.file)
+        if not got:
+            near = [at(r, s) for s in r.syms if want.lower().split(".")[-1] in s.name.lower()][:8]
+            missing.append(f"'{want}' not found." + (" Similar: " + "; ".join(near) if near else ""))
+            continue
+        if len(got) > a.limit:
+            print(f"{len(got)} matches, showing {a.limit}. All: " + "; ".join(at(r, s) for s in got[:20]) + "\n")
+        for s in got[:a.limit]:
+            show_one(r, s, 0 if getattr(a, "brief", False) else a.lines)
+    if missing:
+        sys.exit("\n".join(missing))
+
+
+def show_one(r, s, most):
+    print(f"=== {s.ref}" + (f"  extends/implements {', '.join(s.bases)}" if s.bases else ""))
+    rows = r.lines[s.file][s.start - 1:min(s.end, s.start + most - 1)] if most else []
+    cut = min((len(t) - len(t.lstrip()) for t in rows if t.strip()), default=0)
+    for i, t in enumerate(rows, s.start):
+        print(f"{i} {t[cut:].rstrip()}")
+    if most and s.end >= s.start + most:
+        print(f"... until line {s.end}")
+    groups = collections.OrderedDict()  # the same call on several lines is one row
+    for c in r.within(s):
+        if c.targets:
+            groups.setdefault((c.name, c.level, tuple(t.key for t in c.targets)), (c, []))[1].append(str(c.line))
+    if groups:
         print("--- calls:")
-        for c in r.within(s):
-            if c.targets:
-                print(f"  :{c.line} {c.name} [{c.level}{' x' + str(len(c.targets)) if len(c.targets) > 1 else ''}] -> " + "; ".join(t.ref for t in c.targets[:4]))
-        if s.kind == "class" and r.kids.get(s.name):
-            print("--- subclasses/implementations: " + ", ".join(sorted({k.name for k in r.kids[s.name]})[:40]))
-        cs = r.callers.get(s.key, [])
-        print(f"--- called from ({len(cs)}):")
-        for c in sorted(cs, key=lambda c: (c.level == "guess", bool(TESTS.search(c.file))))[:20]:
-            print(f"  [{c.level}] {where(c)}")
-        print()
+    for c, lines in groups.values():
+        n = len(c.targets)
+        print(f"  :{','.join(dict.fromkeys(lines))} {c.name} [{c.level}{f' x{n}' if n > 1 else ''}] -> "
+              + "; ".join(at(r, t) for t in c.targets[:3 if n < 4 else 2]) + (f"; +{n - 2}" if n > 3 else ""))
+    if s.kind == "class" and r.kids.get(s.name):
+        kids = sorted({k.name for k in r.kids[s.name]})
+        print("--- subclasses/implementations: " + ", ".join(kids[:25]) + (f", +{len(kids) - 25}" if len(kids) > 25 else ""))
+    cs = r.callers.get(s.key, [])
+    sure = [c for c in cs if c.level != "guess"]
+    code, tests = [c for c in sure if not TESTS.search(c.file)], [c for c in sure if TESTS.search(c.file)]
+    print(f"--- called from: {len(code)} in code, {len(tests)} in tests, {len(cs) - len(sure)} by name only")
+    for c in code[:12] + tests[:3]:
+        print(f"  {by(r, c)}" + (" [dispatch]" if c.level == "dispatch" else ""))
+    print()
 
 
 def tests_of(r, s):
@@ -861,8 +904,10 @@ def cmd_impact(r, a):
         sys.exit(err)
     rows = upstream(r, s, a.depth)
     print(f"If you change {s.ref}, these can notice it (up to {a.depth} jumps):")
-    for d, c in rows:
-        print(f"  {'  ' * (d - 1)}{d}. {where(c)}{'  [test]' if TESTS.search(c.file) else ''}{'  [dispatch]' if c.level == 'dispatch' else ''}")
+    for d, c in rows[:a.most]:
+        print(f"  {'  ' * (d - 1)}{d}. {by(r, c)}{'  [test]' if TESTS.search(c.file) else ''}{'  [dispatch]' if c.level == 'dispatch' else ''}")
+    if len(rows) > a.most:
+        print(f"  ... {len(rows) - a.most} more, the farthest ones. See them with --most")
     g = [c for c in r.callers.get(s.key, []) if c.level == "guess"]
     print(f"{len(rows)} found. {len(g)} more calls share only the name and need a look." if g else f"{len(rows)} found.")
 
@@ -1222,8 +1267,17 @@ def load_flow(r, path, cov=None):
         ctor = sb and sb.name in (sb.parent, "__init__", "constructor", "initialize", "__construct")
         match = [c for c in near if any(t.key in keys or ctor and t.kind == "class" and t.name == sb.parent for t in c.targets)]
         best = min(match, key=lambda c: ("exact", "dispatch", "guess").index(c.level), default=None)
+        twins = [t for c in near for t in c.targets if sb and t.qual == sb.qual and t.file == sb.file]
+        if twins and not match and sb.kind == "func":
+            errors.append(f"{tag}: line {e['line']} calls another {sb.qual}, at line {' or '.join(str(n) for n in sorted({t.start for t in twins}))}, not the one at line {sb.start}. "
+                          "Add that step as a card, or point the arrow to it. A quote does not fix this")
+            continue
         if best and best.level == "exact":
             e["trust"], e["of"] = "exact", 1
+        elif e.get("proof") and best and best.level == "dispatch":  # a real call; the quote says which implementation answers
+            e["trust"], e["of"] = "via", len(best.targets)
+            if len({t.start for t in twins}) > 1:
+                print(f"warning, {tag}: {sb.qual} has overloads at lines {', '.join(str(n) for n in sorted({t.start for t in twins}))} that fit this call. Check it is the right one.", file=sys.stderr)
         elif e.get("proof"):
             e["trust"] = "proof"
         elif best:
@@ -1235,9 +1289,14 @@ def load_flow(r, path, cov=None):
             errors.append(f"{tag}: nothing in the code links line {e['line']} to {b['name']} (found: {what}). Add \"proof\" with a quote from the repo, or \"unsure\": true")
             continue
         stats[e["trust"]] += 1
-    for i, q in enumerate(flow.get("quiz", [])):
-        if not (isinstance(q.get("answer"), int) and 0 <= q["answer"] < len(q.get("options", []))) or q.get("card") not in cards:
-            errors.append(f"quiz {i + 1}: \"answer\" must be the position of an option and \"card\" an existing card")
+    check_quiz(flow, cards, errors)
+    said = " ".join([flow.get("summary", "")] + [c.get("note", "") + " " + c.get("warn", "") + " ".join(t for _, t, *_ in c.get("code", [])) for c in flow["cards"]]
+                    + [q.get("why", "") + " " + q.get("q", "") for q in flow.get("quiz", [])]).lower()
+    for t in flow.get("terms", []):
+        if not (t.get("term") and t.get("means")):
+            errors.append("terms: each one needs \"term\" and \"means\"")
+        elif t["term"].lower() not in said:
+            errors.append(f"term '{t['term']}': it appears in no note, question or code of this map")
     if errors:
         return flow, errors, stats
     layout(flow, cards)
@@ -1265,6 +1324,31 @@ def load_flow(r, path, cov=None):
                         outs.append({"name": t.qual, "file": t.file, "line": t.start})
             c["uses"] = outs[:12]
     return flow, errors, stats
+
+
+def check_quiz(flow, cards, errors):
+    """Four kinds: one option, several options, a card of the map, or an open answer with the points it must cover."""
+    quiz = flow.get("quiz", [])
+    for i, q in enumerate(quiz, 1):
+        ans, opts = q.get("answer"), q.get("options", [])
+        inside = lambda n: isinstance(n, int) and not isinstance(n, bool) and 0 <= n < len(opts)
+        if not q.get("q") or q.get("card") not in cards:
+            errors.append(f"quiz {i}: needs \"q\" and \"card\", an existing card")
+        elif q.get("points"):
+            q["kind"] = "open"
+        elif isinstance(ans, list) and len(set(ans)) > 1 and all(inside(n) for n in ans) and len(ans) < len(opts):
+            q["kind"] = "many"
+        elif isinstance(ans, str) and ans in cards and not opts:
+            q["kind"] = "card"
+        elif inside(ans) and len(opts) > 1:
+            q["kind"] = "one"
+            rest = [len(o) for n, o in enumerate(opts) if n != ans]
+            if len(opts[ans]) > 1.5 * max(rest) and len(opts[ans]) > 30:
+                print(f"warning, quiz {i}: the right option is much longer than the others, which gives it away", file=sys.stderr)
+        else:
+            errors.append(f"quiz {i}: \"answer\" must be the position of an option, a list of several positions, or the id of a card; an open question needs \"points\"")
+    if len(quiz) > 2 and all(q.get("kind") == "one" for q in quiz):
+        print("warning, quiz: only single-choice questions. Those can be passed by elimination: add an open one and a card one", file=sys.stderr)
 
 
 def fold(c, marks):
@@ -1299,7 +1383,7 @@ def report(errors, stats):
     if errors:
         print("Nothing generated:\n- " + "\n- ".join(errors), file=sys.stderr)
         sys.exit(1)
-    names = {"exact": "checked at both ends", "proof": "backed by a quote", "maybe": "one of several possible targets", "unsure": "not verified"}
+    names = {"exact": "checked at both ends", "via": "through an interface, the quote says which implementation", "proof": "backed by a quote", "maybe": "one of several possible targets", "unsure": "not verified"}
     print("; ".join(f"{stats[k]} {v}" for k, v in names.items() if stats[k]))
 
 
@@ -1373,9 +1457,10 @@ def main():
         return q
     cmd("overview", cmd_overview, "size, folders, entry points and most used code")
     q = cmd("show", cmd_show, "code of a symbol, what it calls and who calls it")
-    q.add_argument("symbol"); q.add_argument("--file"); q.add_argument("--lines", type=int, default=80); q.add_argument("--limit", type=int, default=3)
+    q.add_argument("symbol", nargs="+"); q.add_argument("--brief", action="store_true", help="calls and callers only, without the code")
+    q.add_argument("--file"); q.add_argument("--lines", type=int, default=80); q.add_argument("--limit", type=int, default=3)
     q = cmd("impact", cmd_impact, "everything that reaches a symbol")
-    q.add_argument("symbol"); q.add_argument("--file"); q.add_argument("--depth", type=int, default=4)
+    q.add_argument("symbol"); q.add_argument("--file"); q.add_argument("--depth", type=int, default=4); q.add_argument("--most", type=int, default=40)
     q = cmd("path", cmd_path, "shortest call path between two symbols")
     q.add_argument("start"); q.add_argument("end")
     q = cmd("draft", cmd_draft, "first version of a flow from an entry point")

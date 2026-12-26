@@ -2,13 +2,14 @@
 
 Understand a codebase one flow at a time. Real functions as cards on a canvas, joined by arrows that a program has checked.
 
-An AI agent (or you) traces a flow. The program copies the code from the repo and resolves every call. **Black arrows are calls it verified. Red ones it could not: read them before trusting them.** An arrow with no call behind it is refused unless the author backs it with a quote from the repo or marks it unverified.
+An AI agent (or you) traces a flow. The program copies the code from the repo and resolves every call. **Black arrows are calls it verified, dashed when they go through an interface. Red ones it could not: read them before trusting them.** An arrow with no call behind it is refused unless the author backs it with a quote from the repo or marks it unverified.
 
 ![One step of a flow: the code, the exact call that leaves it, and the index](docs/screenshot.png)
 
 - **Walk** the flow step by step, with the reason each piece exists
 - **Impact**: pick a card and see what can notice a change
-- **Quiz**: prediction questions, with the notes hidden until you answer
+- **Quiz**: pick, point at a card, or explain in your own words, and say how sure you are. The result starts with what you were sure of and got wrong
+- **Terms**: words you may not know, explained where they appear
 - One self-contained HTML file. No server, no account, no code leaves your machine when you build it
 
 ## What it is for
@@ -47,7 +48,7 @@ With nothing after it, it looks at the repo and proposes flows. Maps are saved i
 
 ```sh
 uv run scripts/cfm.py overview --root ~/my-repo
-uv run scripts/cfm.py show OrderService.create --root ~/my-repo
+uv run scripts/cfm.py show OrderService.create PaymentGateway.charge --root ~/my-repo
 uv run scripts/cfm.py impact OrderService.create --root ~/my-repo
 uv run scripts/cfm.py diff main --root ~/my-repo --out change.json
 uv run scripts/cfm.py draft OrderService.create --root ~/my-repo --out flow.json

@@ -192,7 +192,7 @@ def commit(tmp_path, **files):
 
 
 def args(**k):
-    return type("A", (), {"base": "HEAD", "max": 9, "out": None, "file": None, "limit": 3, "lines": 80, "depth": 3, **k})
+    return type("A", (), {"base": "HEAD", "max": 9, "out": None, "file": None, "limit": 3, "lines": 80, "depth": 3, "most": 40, **k})
 
 
 def diff(tmp_path, capsys):
@@ -209,7 +209,7 @@ def test_every_command_runs(tmp_path, capsys):
     cfm.cmd_draft(r, args(symbol="main", out=str(tmp_path / "f.json")))
     cfm.cmd_check(r, args(flows=[str(tmp_path / "f.json")]))
     out = capsys.readouterr().out
-    assert "Most used" in out and "low (a/a.py)" in out and "checked at both ends" in out
+    assert "Most used" in out and "low (a.py)" in out and "checked at both ends" in out
 
 
 def test_diff_reports_removed_function_still_called(tmp_path, capsys):
@@ -342,3 +342,59 @@ def test_diff_uses_coverage(tmp_path, capsys):
     cfm.cmd_diff(cfm.Repo(tmp_path), args(coverage=str(tmp_path / "cov")))
     out = capsys.readouterr().out
     assert "NOT RUN BY THE TESTS" in out and "tests run 2 of its 3 lines, 0 of the 1 changed" in out and "1 changed functions are not run" in out
+
+
+def page_flow(r, tmp_path, **extra):
+    (tmp_path / "f.json").write_text(json.dumps({"title": "t", "edges": [], **extra}))
+    return cfm.load_flow(r, tmp_path / "f.json")
+
+
+JAVA = """class W {
+  static void write(String f) { write(f, null); }
+  static void write(String f, String c) { }
+  static void go() { write("a"); }
+}
+interface Op { void run(); }
+class Sort implements Op { public void run() { } }
+class Cut implements Op { public void run() { } }
+class Main { void main(Op op) { op.run(); } }
+"""
+
+
+def test_skipped_overload_is_refused_even_with_a_quote(tmp_path):
+    r = repo(tmp_path, W_DOT_java=JAVA)
+    cards = [{"id": "go", "symbol": "W.go"}, {"id": "w", "symbol": "W.write@3"}]
+    e = {"from": "go", "to": "w", "at": "write(", "proof": [{"file": "W.java", "text": "write(f, null)"}]}
+    assert "calls another W.write, at line 2" in page_flow(r, tmp_path, cards=cards, edges=[e])[1][0]
+    cards[1]["symbol"] = "W.write@2"
+    f, errors, _ = page_flow(r, tmp_path, cards=cards, edges=[e])
+    assert not errors and f["edges"][0]["trust"] == "exact"
+
+
+def test_call_through_an_interface_has_its_own_mark(tmp_path):
+    r = repo(tmp_path, W_DOT_java=JAVA)
+    cards = [{"id": "m", "symbol": "Main.main"}, {"id": "s", "symbol": "Sort.run"}]
+    e = {"from": "m", "to": "s", "at": "op.run()"}
+    assert page_flow(r, tmp_path, cards=cards, edges=[e])[0]["edges"][0]["trust"] == "maybe"
+    e["proof"] = [{"file": "W.java", "text": "class Sort implements Op"}]
+    assert page_flow(r, tmp_path, cards=cards, edges=[e])[0]["edges"][0]["trust"] == "via"
+
+
+def test_quiz_kinds_and_terms(tmp_path):
+    r = repo(tmp_path, W_DOT_java=JAVA)
+    cards, o = [{"id": "go", "symbol": "W.go", "note": "Uses an overload"}], ["x", "y", "z"]
+    q = lambda **k: {"q": "?", "card": "go", **k}
+    good = [q(options=o, answer=1), q(options=o, answer=[0, 2]), q(answer="go"), q(points=["a"])]
+    f, errors, _ = page_flow(r, tmp_path, cards=cards, quiz=good, terms=[{"term": "Overload", "means": "m"}])
+    assert not errors and [x["kind"] for x in f["quiz"]] == ["one", "many", "card", "open"]
+    for bad in (q(options=o, answer=3), q(options=o, answer=[0]), q(options=o, answer=[0, 1, 2]), q(answer="nope"), q(options=o, answer=True), {"q": "?", "points": ["a"], "card": "nope"}):
+        assert page_flow(r, tmp_path, cards=cards, quiz=[bad])[1], bad
+    assert "appears in no note" in page_flow(r, tmp_path, cards=cards, terms=[{"term": "monad", "means": "m"}])[1][0]
+
+
+def test_show_takes_several_and_names_are_short_but_unique(tmp_path, capsys):
+    r = repo(tmp_path, x__a_DOT_py="def low():\n    return 1\n", y__a_DOT_py="def high():\n    return 1\n", y__b_DOT_py="def mid():\n    return 1\n")
+    assert [cfm.brief(r, f) for f in ("x/a.py", "y/b.py")] == ["x/a.py", "b.py"]
+    cfm.cmd_show(r, args(symbol=["low", "high"], brief=True))
+    out = capsys.readouterr().out
+    assert "=== low" in out and "=== high" in out and "return 1" not in out
