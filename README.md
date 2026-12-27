@@ -37,12 +37,13 @@ git clone https://github.com/Gavince1803/code-flow-map ~/.claude/skills/code-flo
 Then, inside any repo:
 
 ```
+/code-flow-map
 /code-flow-map what happens when a user logs in
 /code-flow-map diff main
 /code-flow-map impact OrderService.create
 ```
 
-With nothing after it, it looks at the repo and proposes flows. Maps are saved in `.code-flow-map/`. To update: `git -C ~/.claude/skills/code-flow-map pull`. The skill's instructions are in Spanish; it answers in your language.
+With nothing after it, you get a guided tour: what the project is, everything it does grouped by feature, and a map of the flow that explains the most. The list is kept in `.code-flow-map/index.md`, so `/code-flow-map siguiente` continues where you left off and `/code-flow-map todos` joins all your maps in one page. It makes one map at a time on purpose. Maps are saved in `.code-flow-map/`. To update: `git -C ~/.claude/skills/code-flow-map pull`. The skill's instructions are in Spanish; it answers in your language.
 
 ### By hand
 

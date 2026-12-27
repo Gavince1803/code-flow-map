@@ -1,18 +1,20 @@
 ---
 name: code-flow-map
 description: Ayuda a entender una codebase. Traza un flujo real y lo dibuja como lienzo interactivo de tarjetas de código (función, clase, método) unidas por flechas comprobadas, con recorrido, impacto y examen. Usar cuando el usuario pida entender un repo, seguir una funcionalidad de punta a punta, revisar un PR o un diff, ver qué llama o afecta a qué, saber qué se rompe o qué tests cubren un cambio, comprobar si entiende su propio código, o hacer un mapa de código.
-argument-hint: "[flujo, símbolo, diff RAMA, impact SÍMBOLO]"
+argument-hint: "[nada para una visita guiada, un flujo, siguiente, todos, diff RAMA, impact SÍMBOLO]"
 ---
 
 # Code flow map
 
-Objetivo: que la persona pueda explicar UN flujo sin mirar. Un mapa de todo el repo no enseña nada; uno de 8 a 16 tarjetas, sí.
+Objetivo: que la persona pueda explicar cada flujo sin mirar. El repo entero se ve en una lista de funcionalidades; el detalle, en mapas de 8 a 16 tarjetas, de uno en uno.
 
 ## Si llega como `/code-flow-map …`
 
 | Lo que sigue | Qué hacer |
 |---|---|
-| nada | `overview`, proponer 3 a 5 flujos concretos y preguntar cuál |
+| nada | **Visita guiada**, abajo. No preguntes por dónde empezar: quien no conoce el repo no puede elegir |
+| `siguiente` | el siguiente flujo pendiente de `.code-flow-map/index.md` |
+| `todos` | `build` con todos los JSON de `.code-flow-map/` en una sola página |
 | una pregunta o un flujo ("qué pasa al subir un CV") | los pasos para un mapa |
 | `diff [RAMA]` | revisar el cambio |
 | `impact SÍMBOLO`, `path A B`, `show SÍMBOLO` | ejecutar el comando y responder en el chat |
@@ -21,6 +23,21 @@ Objetivo: que la persona pueda explicar UN flujo sin mirar. Un mapa de todo el r
 
 El repo es la carpeta de trabajo actual, salvo que la persona diga otra. Responde en su idioma y construye el mapa con ese `--lang` (`es` o `en`).
 Guarda el JSON y el HTML en `.code-flow-map/` dentro del repo, con un nombre por flujo. Si git no ignora esa carpeta, dilo y deja que la persona decida; no edites su `.gitignore` sin preguntar. Al terminar, abre la página (`open` en macOS, `xdg-open` en Linux) o da la ruta.
+
+## Visita guiada
+
+1. **Si ya existe `.code-flow-map/index.md`**, la persona vuelve: ejecuta `check` sobre los mapas hechos, enseña la lista con lo que lleva, di cuáles han quedado viejos y ofrece el siguiente. No empieces de cero.
+2. **Mira** `overview`, el README y donde se declara lo que el programa ofrece (rutas, comandos, menús, pantallas, plugins, tareas programadas). Los `main` que lista `overview` pueden ser utilidades sueltas: confirma cuáles usa la gente en los scripts de arranque.
+3. **Cuenta en el chat, antes de hacer ningún mapa:**
+   - qué es el proyecto, para quién y por dónde se entra, en 2 o 3 frases sin jerga;
+   - todas las funcionalidades, agrupadas por lo que consigue quien usa el programa y no por carpetas: de 4 a 10 grupos. Cada uno con una frase y su flujo, escrito como "qué pasa cuando…";
+   - qué partes son comunes a varios grupos;
+   - qué partes del repo no has mirado o no encajan en ningún grupo. No des a entender que la lista está completa si no lo sabes.
+4. **Guarda esa lista** en `.code-flow-map/index.md`, con un estado por flujo: `pendiente` o el enlace a su mapa.
+5. **Haz un solo mapa**, el del flujo más representativo: corto, que cruce todas las capas y que comparta piezas con los demás. Di en una frase por qué empiezas por ese y sigue los pasos para un mapa.
+6. **Cierra** con el siguiente flujo recomendado y qué enseñaría que este no enseña. No hagas más mapas hasta que lo pida: varios sin leer no enseñan nada y cuestan mucho.
+
+Si el repo es muy pequeño (un solo flujo), di qué hace y ve directo al mapa.
 
 ## Motor
 
@@ -52,7 +69,7 @@ Certeza: `exact` (un solo destino), `dispatch` (varias implementaciones), `guess
 
 | Situación | Qué hacer | Qué entregar |
 |---|---|---|
-| Llega nueva a un repo | `overview`, elegir un flujo corto y seguir los pasos | mapa con notas y examen |
+| Llega nueva a un repo | visita guiada | lista de funcionalidades, un mapa con notas y examen, y qué ver después |
 | Tiene código propio que no entiende (hecho con IA o hace tiempo) | lo mismo, pero **examen antes que notas**; insiste en lo que falle | mapa y examen de 5 preguntas sobre decisiones y fallos |
 | Revisa un PR o su propio diff | `diff main --out flow.json`; lee cada función cambiada | mapa del cambio; `warn` en lo que quede sin test o rompa a quien la usa |
 | Va a cambiar o borrar algo | `impact SÍMBOLO`, mirar también los `guess` | respuesta en el chat: quién lo nota y qué tests hay. Mapa solo si lo pide |
@@ -65,7 +82,7 @@ Tests: pide o genera un informe de cobertura y pásalo con `--coverage` a `diff`
 
 ## Pasos para un mapa
 
-1. **Elige el flujo.** `overview`, README y tests. Si la persona no da uno, propón 3 a 5 concretos y empieza por el más corto que cruce todas las capas.
+1. **Elige el flujo.** `overview`, README y tests. Si la persona no da uno, haz la visita guiada.
 2. **Traza.** Confirma el punto de entrada real en los scripts de arranque. Usa `draft` como base y luego `show` en cada salto. Quita lo que no cuenta la historia (logs, utilidades, validaciones menores).
 3. **Busca lo que ninguna llamada muestra:** interfaces, inyección, registros, callbacks, eventos, colas, rutas HTTP, ficheros de configuración. Es lo más valioso del mapa. Cada enlace así lleva en `proof` una cita literal que lo demuestre de verdad, no una que solo exista.
 4. **Escribe el JSON** según `references/format.md`. `note` dice por qué existe la pieza o qué sorprende; nunca repite el código.
@@ -77,7 +94,7 @@ Tests: pide o genera un informe de cobertura y pásalo con `--coverage` a `diff`
    - comprueba cada respuesta en el código, también que las falsas sean falsas.
 7. **Términos.** En `terms`, de 3 a 8 palabras del lenguaje, del dominio o de una librería que esa persona puede no conocer. Una o dos frases, y qué papel tienen en ese código. No definas lo obvio.
 8. **Sella** con `stamp flow.json` una vez leídas las notas contra el código. Si `check` dice que una tarjeta cambió, relee la nota antes de volver a sellar.
-9. **Entrega** la página y, en el chat: el flujo en 3 o 4 frases, qué enlaces no son llamadas directas y qué no pudiste confirmar. Invita a hacer el examen antes de leer las notas.
+9. **Entrega** la página, actualiza `index.md` si existe y, en el chat: el flujo en 3 o 4 frases, qué enlaces no son llamadas directas y qué no pudiste confirmar. Invita a hacer el examen antes de leer las notas.
 
 ## Reglas
 
