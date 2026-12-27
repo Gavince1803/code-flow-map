@@ -84,6 +84,10 @@ Tests: pide o genera un informe de cobertura y pásalo con `--coverage` a `diff`
 1. **Elige el flujo.** `overview`, README y tests. Si la persona no da uno, haz la visita guiada.
 2. **Traza.** Confirma el punto de entrada real en los scripts de arranque. Sigue con `show` en cada salto. Una línea con `!` significa que el flujo entra en una librería o framework y sigue dentro: averigua a qué código del repo vuelve (registro, subclase, configuración) y enlázalo con `proof`, o dilo en el mapa. No lo des por terminado ahí. Quita lo que no cuenta la historia (logs, utilidades, validaciones menores).
 3. **Busca lo que ninguna llamada muestra:** interfaces, inyección, registros, callbacks, eventos, colas, rutas HTTP, ficheros de configuración. Es lo más valioso del mapa. Cada enlace así lleva en `proof` una cita literal que lo demuestre de verdad, no una que solo exista.
+   **Si el flujo lee o escribe datos**, el programa no lo detecta: búscalo tú.
+   - Pon la tabla como tarjeta (migración, `.sql` o modelo, con `file` y `ranges`) y enlázala con `proof`.
+   - Mira qué hace la base por su cuenta en esa operación: triggers, funciones SQL, permisos por fila (RLS) y borrados en cascada. Lo que cambie el resultado va como tarjeta o `warn`.
+   - Si el esquema o esas reglas no están en el repo, dilo en el mapa; no los supongas. No te conectes a ninguna base de datos.
 4. **Escribe el JSON** según `references/format.md`. `note` dice por qué existe la pieza o qué sorprende; nunca repite el código.
 5. **`build`.** Si falla, el error dice a dónde va realmente esa línea: corrige el mapa. No añadas `proof` ni `unsure` para callar un error sin haber leído ese código.
 6. **Examen.** 5 a 8 preguntas que no se aprueben por descarte ni recordando nombres:
