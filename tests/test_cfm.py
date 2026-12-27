@@ -398,3 +398,25 @@ def test_show_takes_several_and_names_are_short_but_unique(tmp_path, capsys):
     cfm.cmd_show(r, args(symbol=["low", "high"], brief=True))
     out = capsys.readouterr().out
     assert "=== low" in out and "=== high" in out and "return 1" not in out
+
+
+def test_show_says_when_the_flow_leaves_the_repo(tmp_path, capsys):
+    r = repo(tmp_path, s__App_DOT_java="class App extends Framework {\n  static void main(String[] a) {\n    new App().run(a);\n    Lists.of(a);\n  }\n}")
+    cfm.show_one(r, r.one("App.main")[0], 0)
+    out = capsys.readouterr().out
+    assert "run -> probably inherited from Framework" in out
+    assert "also calls, not followed: of:4" in out
+
+
+def test_library_call_in_python_is_not_called_inherited(tmp_path, capsys):
+    r = repo(tmp_path, a_DOT_py="class A(Base):\n    def go(self):\n        print(1)\n        self.start()\n")
+    cfm.show_one(r, r.one("A.go")[0], 0)
+    out = capsys.readouterr().out
+    assert "start -> probably inherited from Base" in out and "print -> probably" not in out
+
+
+def test_overview_counts_a_class_and_its_constructor_once(tmp_path, capsys):
+    r = repo(tmp_path, s__E_DOT_java="class E { E() {} }", s__M_DOT_java="class M { void a() { new E(); } void b() { new E(); } }")
+    cfm.cmd_overview(r, None)
+    used = capsys.readouterr().out.split("Most used:")[1]
+    assert used.count("E (E.java)") == 1 and "E.E" not in used

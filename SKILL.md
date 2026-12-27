@@ -49,7 +49,6 @@ Si el repo es muy pequeño (un solo flujo), di qué hace y ve directo al mapa.
 | `show A B C` | código de varios símbolos, a qué llaman y quién los llama. `--brief`: sin el código |
 | `impact SÍMBOLO` | todo lo que llega hasta él |
 | `path A B` | camino de llamadas más corto entre dos símbolos |
-| `draft SÍMBOLO --out flow.json` | primer borrador desde un punto de entrada |
 | `diff [RAMA]` | qué funciones cambia, borra o renombra, qué cambia fuera de ellas, quién las usa y qué tests llegan (con `--coverage`, qué líneas ejecutan). Con `--out` crea el mapa |
 | `stamp flow.json` | anota para qué código se escribió cada nota |
 | `check flow.json` | comprueba un mapa contra el código actual; falla si cambió el código de una nota anotada |
@@ -83,7 +82,7 @@ Tests: pide o genera un informe de cobertura y pásalo con `--coverage` a `diff`
 ## Pasos para un mapa
 
 1. **Elige el flujo.** `overview`, README y tests. Si la persona no da uno, haz la visita guiada.
-2. **Traza.** Confirma el punto de entrada real en los scripts de arranque. Usa `draft` como base y luego `show` en cada salto. Quita lo que no cuenta la historia (logs, utilidades, validaciones menores).
+2. **Traza.** Confirma el punto de entrada real en los scripts de arranque. Sigue con `show` en cada salto. Una línea con `!` significa que el flujo entra en una librería o framework y sigue dentro: averigua a qué código del repo vuelve (registro, subclase, configuración) y enlázalo con `proof`, o dilo en el mapa. No lo des por terminado ahí. Quita lo que no cuenta la historia (logs, utilidades, validaciones menores).
 3. **Busca lo que ninguna llamada muestra:** interfaces, inyección, registros, callbacks, eventos, colas, rutas HTTP, ficheros de configuración. Es lo más valioso del mapa. Cada enlace así lleva en `proof` una cita literal que lo demuestre de verdad, no una que solo exista.
 4. **Escribe el JSON** según `references/format.md`. `note` dice por qué existe la pieza o qué sorprende; nunca repite el código.
 5. **`build`.** Si falla, el error dice a dónde va realmente esa línea: corrige el mapa. No añadas `proof` ni `unsure` para callar un error sin haber leído ese código.

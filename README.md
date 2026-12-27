@@ -52,7 +52,6 @@ uv run scripts/cfm.py overview --root ~/my-repo
 uv run scripts/cfm.py show OrderService.create PaymentGateway.charge --root ~/my-repo
 uv run scripts/cfm.py impact OrderService.create --root ~/my-repo
 uv run scripts/cfm.py diff main --root ~/my-repo --out change.json
-uv run scripts/cfm.py draft OrderService.create --root ~/my-repo --out flow.json
 uv run scripts/cfm.py build flow.json --root ~/my-repo --out flow.html
 ```
 

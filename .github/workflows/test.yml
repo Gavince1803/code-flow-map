@@ -10,5 +10,6 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: pip install pytest tree-sitter tree-sitter-python tree-sitter-java tree-sitter-javascript tree-sitter-typescript tree-sitter-go tree-sitter-rust tree-sitter-c-sharp tree-sitter-php tree-sitter-ruby
+      - run: pip install pytest tree-sitter tree-sitter-python tree-sitter-java tree-sitter-javascript tree-sitter-typescript tree-sitter-go tree-sitter-rust tree-sitter-c-sharp tree-sitter-php tree-sitter-ruby playwright
+      - run: playwright install --with-deps chromium
       - run: pytest

@@ -748,6 +748,9 @@ def cmd_overview(r, a):
     print("\nMost used:")
     used = collections.defaultdict(set)  # overloads count together
     for (f, q, _), cs in r.callers.items():
+        head, _, last = q.rpartition(".")  # a class and its constructor are one entry
+        if head and (last in CTORS or head.rpartition(".")[2] == last):
+            q = head
         used[f, q] |= {(c.file, c.line) for c in cs if c.level != "guess" and not TESTS.search(c.file)}
     for n, (f, q) in sorted(((len(v), k) for k, v in used.items()), reverse=True)[:15]:
         print(f"  {n:5} {q} ({brief(r, f)})")
@@ -792,6 +795,7 @@ def show_one(r, s, most):
         n = len(c.targets)
         print(f"  :{','.join(dict.fromkeys(lines))} {c.name} [{c.level}{f' x{n}' if n > 1 else ''}] -> "
               + "; ".join(at(r, t) for t in c.targets[:3 if n < 4 else 2]) + (f"; +{n - 2}" if n > 3 else ""))
+    show_outside(r, s)
     if s.kind == "class" and r.kids.get(s.name):
         kids = sorted({k.name for k in r.kids[s.name]})
         print("--- subclasses/implementations: " + ", ".join(kids[:25]) + (f", +{len(kids) - 25}" if len(kids) > 25 else ""))
@@ -802,6 +806,45 @@ def show_one(r, s, most):
     for c in code[:12] + tests[:3]:
         print(f"  {by(r, c)}" + (" [dispatch]" if c.level == "dispatch" else ""))
     print()
+
+
+def outside_base(r, c):
+    """The library class a call is probably inherited from: our class has no such method and extends something not in the repo."""
+    if c.recv in SELF or c.recv is None and c.lang in ("java", "csharp") and (c.file, c.name) not in r.static and c.name not in r.imports.get(c.file, {}):
+        cls = c.caller.parent if c.caller else None
+    else:
+        cls = c.recv if c.recv in r.classes else r._type_of(c) if c.recv else None
+    todo, seen = list(r._homes(cls, c.file, c.line)) if cls in r.classes else [], set()
+    while todo:
+        k = todo.pop()
+        if k.key in seen:
+            continue
+        seen.add(k.key)
+        for b in k.bases or []:
+            if b in ("object", "Object"):
+                continue
+            if b not in r.classes:
+                return b
+            todo += r._homes(b, k.file, k.start)
+    return None
+
+
+def show_outside(r, s):
+    """Calls that leave the repo. Leaving them out reads as "the flow ends here"."""
+    inherited, other = {}, {}
+    for c in r.within(s):
+        if c.targets or c.new or c.ref or c.prop:
+            continue
+        base = outside_base(r, c)
+        if base:
+            inherited.setdefault((c.name, base), []).append(str(c.line))
+        else:
+            other.setdefault(c.name, c.line)
+    for (name, base), lines in inherited.items():
+        print(f"  ! :{','.join(dict.fromkeys(lines))} {name} -> probably inherited from {base}, not in this repo: the flow goes on inside that library, follow it by hand")
+    if other:
+        names = [f"{n}:{l}" for n, l in other.items()]
+        print("--- also calls, not followed: " + ", ".join(names[:12]) + (f", +{len(names) - 12}" if len(names) > 12 else ""))
 
 
 def tests_of(r, s):
