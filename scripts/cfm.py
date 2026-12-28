@@ -200,7 +200,7 @@ class Repo:
         self.all_files = list_files(self.root)
         self.syms, self.calls, self.lines, self.imports, self.broken, self.default = [], [], {}, {}, [], {}
         self.local_imports = collections.defaultdict(list)
-        self.type_only = collections.defaultdict(set)
+        self.type_only, self.unpacked = collections.defaultdict(set), collections.defaultdict(list)
         self.static, self._outer, self._by_file, self._funcs, self._text = collections.defaultdict(list), {}, {}, collections.defaultdict(list), {}
         self._types, self._elsewhere, self._holds, self._tops, self._kin = {}, {}, set(), [], {}
         for f in self.all_files:
@@ -295,6 +295,10 @@ class Repo:
                                          end=n.end_point[0] + 1, bases=[trait], lang=lang))
                     self.syms[-1].kind = "class"
             if "import" in t or t == "use_declaration" or t == "variable_declarator" and lang in JS:
+                if t == "variable_declarator" and (k := n.child_by_field_name("name")) is not None and k.type.endswith("_pattern") \
+                        and not re.match(r"\(?\s*(?:await\s+)?(?:require|import)\(", txt(n.child_by_field_name("value"))):
+                    a, b = inside or (1, len(self.lines[f]))  # `const { x } = thing`: x is that, whatever else is called x
+                    self.unpacked[f] += [(a, b, name) for name in re.findall(r"(?:^|[{\[,:])\s*(?:\.\.\.)?([\w$]+)\s*(?=[,}\]=]|$)", txt(k))]
                 got = {} if inside else self.imports[f]
                 self._import(n, t, f, lang, got)
                 if inside:
@@ -782,6 +786,8 @@ class Repo:
             ok = [s for s in ok if s.kind == "func"]
         if c.recv is None and not c.ref and c.lang in JS | {"python", "go"} and ok and self._shadowed(c):
             return [], "external"  # calls a parameter or local variable
+        if c.recv is None and not c.new and c.lang in JS and any(a <= c.line <= b and n == c.name for a, b, n in self.unpacked.get(c.file, ())):
+            return [], "external"
         imp, at = self._imports_at(c.file, c.line), (c.file, c.line)
         one = lambda found: self._narrow(c, found)
         if c.new or c.recv is None:
@@ -1407,7 +1413,7 @@ def units(repo, f):
 def before(r, base, f):
     """The file as it was at `base`, indexed on its own."""
     old = Repo.__new__(Repo)
-    old.local_imports, old.type_only = collections.defaultdict(list), collections.defaultdict(set)
+    old.local_imports, old.type_only, old.unpacked = collections.defaultdict(list), collections.defaultdict(set), collections.defaultdict(list)
     old.syms, old.calls, old.lines, old.imports, old.broken, old.static = [], [], {}, {}, [], collections.defaultdict(list)
     old.default = {}
     p = subprocess.run(["git", "-C", str(r.root), "show", f"{base}:./{f}"], capture_output=True)

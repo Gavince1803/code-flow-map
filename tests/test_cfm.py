@@ -673,3 +673,8 @@ def test_a_type_import_does_not_bind_a_call_and_a_folder_import_skips_its_tests(
                               "const Child = vi.fn(() => 1)\nexport function run() {\n  Child()\n  helper()\n}\n")
     found = {c.name: (c.level, [t.file for t in c.targets]) for c in r.calls if c.file == "src/main.ts"}
     assert found["Child"][1] == ["src/main.ts"] and found["helper"][0] != "exact"
+
+
+def test_a_destructured_local_is_not_the_function_of_the_same_name(tmp_path):
+    r = repo(tmp_path, src__a_DOT_js="export function produce() {}\nit('x', () => {\n  const { produce } = make()\n  produce()\n})\nexport function run() {\n  produce()\n}\n")
+    assert [c.level for c in sorted(r.calls, key=lambda c: c.line) if c.name == "produce"] == ["external", "exact"]
