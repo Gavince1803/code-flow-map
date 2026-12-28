@@ -6,7 +6,7 @@ argument-hint: "[nada para una visita guiada, un flujo, siguiente, todos, diff R
 
 # Code flow map
 
-Objetivo: que la persona pueda explicar cada flujo sin mirar. El repo entero se ve en una lista de funcionalidades; el detalle, en mapas de 8 a 16 tarjetas, de uno en uno.
+Objetivo: que la persona pueda explicar cada flujo sin mirar. El repo entero se ve en una lista de funcionalidades; el detalle, en mapas de hasta 16 tarjetas (lo normal, de 8 a 16), de uno en uno. Si el flujo son 5, son 5: no rellenes.
 
 ## Si llega como `/code-flow-map …`
 
@@ -70,7 +70,7 @@ Certeza: `exact` (un solo destino), `dispatch` (varias implementaciones), `guess
 |---|---|---|
 | Llega nueva a un repo | visita guiada | lista de funcionalidades, un mapa con notas y examen, y qué ver después |
 | Tiene código propio que no entiende (hecho con IA o hace tiempo) | lo mismo, pero **examen antes que notas**; insiste en lo que falle | mapa y examen de 5 preguntas sobre decisiones y fallos |
-| Revisa un PR o su propio diff | `diff main --out flow.json`; lee cada función cambiada | mapa del cambio; `warn` en lo que quede sin test o rompa a quien la usa |
+| Revisa un PR o su propio diff | `diff main --out flow.json`; lee cada función cambiada y busca sus usos por nombre (`getattr`, registros, reflexión, configuración; las líneas `!` de `diff` son pistas, no la lista completa) | mapa del cambio; `warn` en lo que quede sin test o rompa a quien la usa |
 | Va a cambiar o borrar algo | `impact SÍMBOLO`, mirar también los `guess` | respuesta en el chat: quién lo nota y qué tests hay. Mapa solo si lo pide |
 | Busca un fallo | `path` desde la entrada hasta donde falla, y leer cada salto | respuesta en el chat; mapa si hay más de 4 saltos |
 | Documenta para otros | un JSON por flujo, `build` con todos, `check` en CI | página con varios flujos |

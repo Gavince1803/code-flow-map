@@ -431,3 +431,44 @@ def test_overview_leaves_out_tests_and_generated_files(tmp_path, capsys):
     out = capsys.readouterr().out
     assert "helper" not in out.split("Most used:")[1]
     assert "setup.cfg" in out and "egg-info" not in out
+
+
+def test_output_folders_are_created(tmp_path):
+    cfm.save(tmp_path / "a" / "b" / "x.json", "{}")
+    assert (tmp_path / "a" / "b" / "x.json").read_text() == "{}"
+
+
+def test_link_to_a_secret_file_is_not_read(tmp_path):
+    (tmp_path / ".env").write_text("hunter2\n")
+    (tmp_path / "notes.txt").symlink_to(".env")
+    assert repo(tmp_path, a_DOT_py="x = 1\n").text("notes.txt") is None
+
+
+def test_diff_points_at_names_written_as_text(tmp_path):
+    r = repo(tmp_path, p_DOT_py="def line_total():\n    pass\n", r_DOT_py='COLUMNS = {"total": "line_total"}\n', tests__t_DOT_py='x = "line_total"\n')
+    assert cfm.named_in_strings(r, r.one("line_total")[0]) == ["r.py:1"]
+
+
+def test_quote_can_name_a_card_that_is_not_a_symbol(tmp_path):
+    r = repo(tmp_path, a_DOT_py="x = 1\n")
+    card = {"file": "001_init.sql", "name": "tabla orders"}
+    assert cfm.names_it(r, {"file": "o.ts", "text": 'from("orders")', "line": 1}, card)
+    assert not cfm.names_it(r, {"file": "o.ts", "text": 'from("users")', "line": 1}, card)
+
+
+@pytest.mark.parametrize("flow", [
+    {"cards": [{"id": 1}]}, {"cards": [{"id": "a", "file": "a.py", "ranges": [1, 2]}]},
+    {"cards": [{"id": "a"}], "edges": [{"from": "a", "to": "a", "at": 5}]},
+    {"cards": [{"id": "a"}], "edges": [{"from": "a", "to": "a", "proof": "b"}]},
+])
+def test_malformed_flow_is_explained(tmp_path, flow):
+    (tmp_path / "f.json").write_text(json.dumps(flow))
+    with pytest.raises(SystemExit, match="format.md"):
+        cfm.read_flow(tmp_path / "f.json")
+
+
+def test_code_with_placeholders_does_not_break_the_page(tmp_path):
+    r = repo(tmp_path, a_DOT_py='def a():\n    return "/*FONTS*/ __DATA__ __LANG__"\n')
+    (tmp_path / "f.json").write_text(json.dumps({"cards": [{"id": "a", "symbol": "a"}]}))
+    cfm.cmd_build(r, args(flows=[str(tmp_path / "f.json")], out=str(tmp_path / "p.html"), lang="en", coverage=None, name=None, editor=False))
+    assert "/*FONTS*/ __DATA__ __LANG__" in (tmp_path / "p.html").read_text()

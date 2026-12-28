@@ -201,7 +201,7 @@ class Repo:
     def text(self, f):
         if f not in self.lines:
             p = (self.root / f).resolve()
-            if self.root not in p.parents or not p.is_file() or SECRET.search(f):
+            if self.root not in p.parents or not p.is_file() or SECRET.search(f) or SECRET.search(p.relative_to(self.root).as_posix()):
                 return None
             self.lines[f] = p.read_text(encoding="utf-8", errors="replace").split("\n")
         return self.lines[f]
@@ -1015,9 +1015,15 @@ def cmd_draft(r, a):
                 edges.append(e)
     flow = {"title": s.qual, "summary": "", "cards": [{"id": i, "symbol": f"{x.qual}@{x.start}" if len(r.find(x.qual, x.file)) > 1 else x.qual, "file": x.file, "group": "", "note": ""} for i, x in cards.values()], "edges": edges, "quiz": []}
     out = json.dumps(flow, ensure_ascii=False, indent=1)
-    pathlib.Path(a.out).write_text(out, encoding="utf-8") if a.out else print(out)
+    save(a.out, out) if a.out else print(out)
     if a.out:
         print(f"{len(cards)} cards, {len(edges)} arrows -> {a.out}. Draft only: exact calls, no notes, no dynamic links.")
+
+
+def save(path, text):
+    p = pathlib.Path(path)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(text, encoding="utf-8")
 
 
 def git(r, *args):
@@ -1096,6 +1102,14 @@ def changes(r, base):
     return files, hit, removed, outside
 
 
+def named_in_strings(r, s):
+    """getattr, registries, reflection: places that write a function's name as text, where no call shows."""
+    if s.name.lower() in GENERIC or len(s.name) < 4:
+        return []
+    word = re.compile(rf"""(["'`]){re.escape(s.name)}\1""" + (rf"|(?<![\w:]):{re.escape(s.name)}(?![\w?!])" if s.lang == "ruby" else ""))
+    return [f"{f}:{n}" for f in r.imports if not TESTS.search(f) for n, t in enumerate(r.lines[f], 1) if word.search(t)]
+
+
 def cmd_diff(r, a):
     """What a change touches: changed and removed functions, who calls them, which tests reach them."""
     if a.base.startswith("-"):
@@ -1137,6 +1151,9 @@ def cmd_diff(r, a):
         print(f"{s.ref}\n    {len(n)} lines changed, {reach} functions reach it, {say}")
         for c in users[:4]:
             print(f"    used by {where(c)}")
+        named = named_in_strings(r, s)
+        if named:
+            print(f"    ! its name is also written as text, it may be called that way: {', '.join(named[:4])}" + (f" and {len(named) - 4} more" if len(named) > 4 else ""))
     if blind:
         print(f"\n{blind} changed functions are not run by any test.")
     if unseen and cov is None:
@@ -1179,7 +1196,7 @@ def cmd_diff(r, a):
     flow = {"title": f"{r.root.name}: {a.base}", "summary": "", "cards": [
         {"id": cards[s.key], "symbol": f"{s.qual}@{s.start}" if many(s) else s.qual, "file": s.file, "note": "", **({"changed": sorted(hit[s.key][1])} if s.key in hit else {})} for s in order],
         "edges": [{"from": cards[x], "to": cards[y], "at": c.name, "line": c.line, "label": ""} for (x, y), c in edges.items()], "quiz": []}
-    pathlib.Path(a.out).write_text(json.dumps(flow, ensure_ascii=False, indent=1), encoding="utf-8")
+    save(a.out, json.dumps(flow, ensure_ascii=False, indent=1))
     print(f"\n{len(order)} cards, {len(edges)} arrows -> {a.out}. Add title, notes and quiz, then build.")
 
 
@@ -1192,7 +1209,7 @@ def names_it(r, proof, card):
     """Does this quote say anything about the destination? The destination's own definition does not count."""
     sym, f, text = card.get("_sym"), card.get("file", ""), proof["text"]
     stem = os.path.basename(f).split(".")[0]
-    words = {stem} | ({sym.name, sym.parent} if sym else set())
+    words = {stem} | ({sym.name, sym.parent} if sym else set(card.get("name", "").split()[-1:]))
     words = {w for w in words if w and w.lower() not in GENERIC}
     if sym and proof.get("file") == f and sym.start <= proof["line"] <= sym.end:
         lines = r.text(f)
@@ -1208,6 +1225,25 @@ def names_it(r, proof, card):
     return not words and bool(text.strip())
 
 
+def shape(flow):
+    """The first field with the wrong type, or None."""
+    for c in flow["cards"]:
+        if not all(isinstance(c.get(k, ""), str) for k in ("id", "symbol", "file", "name", "note")):
+            return "a card's id, symbol, file, name and note must be text"
+        rng = c.get("ranges", [])
+        if not (isinstance(rng, list) and all(isinstance(x, list) and len(x) == 2 and all(isinstance(n, int) for n in x) for x in rng)):
+            return f"card '{c.get('id', '?')}': ranges must look like [[start, end]]"
+    if not (isinstance(flow["edges"], list) and all(isinstance(e, dict) for e in flow["edges"])):
+        return "\"edges\" must be a list of arrows"
+    for e in flow["edges"]:
+        tag = f"arrow {e.get('from')} -> {e.get('to')}"
+        if not all(isinstance(e.get(k, ""), str) for k in ("from", "to", "at", "label")):
+            return f"{tag}: from, to, at and label must be text"
+        proof = e.get("proof", [])
+        if not (isinstance(proof, list) and all(isinstance(x, dict) and isinstance(x.get("file", ""), str) and isinstance(x.get("text", ""), str) for x in proof)):
+            return f"{tag}: proof must look like [{{\"file\": ..., \"text\": ...}}]"
+
+
 def read_flow(path):
     try:
         flow = json.loads(pathlib.Path(path).read_text(encoding="utf-8"))
@@ -1216,6 +1252,9 @@ def read_flow(path):
     if not (isinstance(flow, dict) and isinstance(flow.get("cards"), list) and flow["cards"] and all(isinstance(c, dict) for c in flow["cards"])):
         sys.exit(f"{path}: a flow needs a \"cards\" list, see references/format.md")
     flow.setdefault("edges", [])
+    bad = shape(flow)
+    if bad:
+        sys.exit(f"{path}: {bad}, see references/format.md")
     flow.setdefault("title", pathlib.Path(path).stem)
     flow.pop("stale", None)
     return flow
@@ -1487,7 +1526,8 @@ def cmd_build(r, a):
     page = (HERE.parent / "assets" / "template.html").read_text(encoding="utf-8")
     title = flows[0]["title"] if len(flows) == 1 else data["repo"]
     title = title.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
-    pathlib.Path(a.out).write_text(page.replace("__TITLE__", title).replace("__LANG__", a.lang).replace("__DATA__", blob).replace("/*FONTS*/", (HERE.parent / "assets" / "fonts.css").read_text(encoding="utf-8")), encoding="utf-8")
+    fill = {"__TITLE__": title, "__LANG__": a.lang, "__DATA__": blob, "/*FONTS*/": (HERE.parent / "assets" / "fonts.css").read_text(encoding="utf-8")}
+    save(a.out, re.sub("|".join(map(re.escape, fill)), lambda m: fill[m[0]], page))
     print(f"-> {a.out}")
 
 
