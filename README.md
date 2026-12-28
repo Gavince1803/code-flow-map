@@ -10,7 +10,22 @@ An AI agent (or you) traces a flow. The program copies the code from the repo an
 - **Impact**: pick a card and see what can notice a change
 - **Quiz**: pick, point at a card, or explain in your own words, and say how sure you are. The result starts with what you were sure of and got wrong
 - **Terms**: words you may not know, explained where they appear
-- One self-contained HTML file. No server, no account, no code leaves your machine when you build it
+- One self-contained HTML file. No server and no account. The script runs on your machine, but the AI agent reads your code to make the map: check you are allowed to share it
+
+## Install
+
+Paste this into Claude Code:
+
+> Install the skill from https://github.com/Gavince1803/code-flow-map into ~/.claude/skills/code-flow-map, following the Install section of its README.
+
+Needs [Claude Code](https://code.claude.com/docs/en/overview), git and [uv](https://docs.astral.sh/uv/getting-started/installation/). Tested on macOS and Linux, not on Windows.
+
+Steps, for you or your agent:
+
+1. Check `git --version` and `uv --version`. If one is missing, ask the person before installing it.
+2. `git clone https://github.com/Gavince1803/code-flow-map ~/.claude/skills/code-flow-map`. If that folder is already a clone of this repo, run `git -C ~/.claude/skills/code-flow-map pull` instead. If it is something else, stop and ask.
+3. Check: `uv run ~/.claude/skills/code-flow-map/scripts/cfm.py --help` lists the commands. The first run downloads the parsers.
+4. Tell the person to open a new Claude Code session inside their project and type `/code-flow-map`.
 
 ## What it is for
 
@@ -28,13 +43,7 @@ Not for jumping to a definition (your editor does that) or for a poster of the w
 
 ### In Claude Code
 
-Needs [uv](https://docs.astral.sh/uv/). Install it once, for every project:
-
-```sh
-git clone https://github.com/Gavince1803/code-flow-map ~/.claude/skills/code-flow-map
-```
-
-Then, inside any repo:
+[Install](#install) it once and it works in every project. Inside any repo:
 
 ```
 /code-flow-map
