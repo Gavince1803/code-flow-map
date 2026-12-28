@@ -65,10 +65,10 @@ uv run scripts/cfm.py impact OrderService.create --root ~/my-repo
 uv run scripts/cfm.py diff main --root ~/my-repo --out change.json
 uv run scripts/cfm.py trace error.log --root ~/my-repo
 uv run scripts/cfm.py build flow.json --root ~/my-repo --out flow.html
-uv run scripts/cfm.py build flow.json --root ~/my-repo --out docs/flow.md   # Markdown with a Mermaid diagram
+uv run scripts/cfm.py build flow.json --root ~/my-repo --out docs/flow.md   # Mermaid diagram and a line per card (--code: with the code)
 ```
 
-After writing the notes, `stamp flow.json` records the code they describe. From then on `check flow.json` fails if that code changes, or if an arrow stops holding, so a map can live in CI. Unstamped notes can go stale without notice.
+After writing the notes, `stamp flow.json` records the code they describe. From then on `check flow.json` fails if that code changes, or if an arrow stops holding, so a map can live in CI (commit the JSON, and in the job: `git clone https://github.com/Gavince1803/code-flow-map /tmp/cfm && uv run /tmp/cfm/scripts/cfm.py check .code-flow-map/*.json`). Unstamped notes can go stale without notice.
 
 Try it on a real project: [examples/httpx-get.json](examples/httpx-get.json) maps `httpx.get()`, the one in the screenshot.
 

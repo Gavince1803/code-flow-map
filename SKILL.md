@@ -17,7 +17,7 @@ Objetivo: que la persona pueda explicar cada flujo sin mirar. El repo entero se 
 | `todos` | `build` con todos los JSON de `.code-flow-map/` en una sola página |
 | una pregunta o un flujo ("qué pasa al subir un CV") | los pasos para un mapa |
 | `diff [RAMA]` | revisar el cambio |
-| un error o stack trace pegado | guárdalo tal cual en un fichero y `trace`; ver «Tiene un error» abajo |
+| un error o stack trace pegado | pásalo tal cual por la entrada: `cfm.py trace <<'EOF'` … `EOF` (no hace falta guardarlo); ver «Tiene un error» abajo |
 | `impact SÍMBOLO`, `path A B`, `show SÍMBOLO` | ejecutar el comando y responder en el chat |
 | `explica X (ARCHIVO:LÍNEA)` | `show` de esa función y explicarla en el chat, corto y con el código delante. Si era un término, ofrece añadirlo a `terms` |
 | `check` | `check` sobre los mapas de `.code-flow-map/` |
@@ -56,7 +56,7 @@ Si `overview` dice **NOT READ** (Kotlin, Swift, C…), `show`, `impact` y `diff`
 | `trace [FICHERO]` | de un stack trace o log a las funciones del repo por las que pasó, de quien llama a donde revienta. Con `--out` crea el mapa |
 | `stamp flow.json` | anota para qué código se escribió cada nota |
 | `check flow.json` | comprueba un mapa contra el código actual; falla si cambió el código de una nota anotada |
-| `build flow.json --out mapa.html --lang es` | comprueba y genera la página. Varios JSON = varios flujos en una página. Con `--out algo.md` escribe Markdown con diagrama Mermaid |
+| `build flow.json --out mapa.html --lang es` | comprueba y genera la página. Varios JSON = varios flujos en una página. Con `--out algo.md` escribe Markdown: diagrama Mermaid y una línea por tarjeta (`--code`: con el código) |
 
 Símbolo: `Clase.metodo`, `archivo.ts:funcion` o `Clase.metodo@LÍNEA` si hay sobrecargas.
 Certeza: `exact` (un solo destino), `dispatch` (varias implementaciones), `guess` (solo coincide el nombre: no lo des por bueno).
@@ -77,10 +77,12 @@ Certeza: `exact` (un solo destino), `dispatch` (varias implementaciones), `guess
 | Revisa un PR o su propio diff | `diff main --out flow.json`; lee cada función cambiada y busca sus usos por nombre (`getattr`, registros, reflexión, configuración; las líneas `!` de `diff` son pistas, no la lista completa) | mapa del cambio; `warn` en lo que quede sin test o rompa a quien la usa |
 | Va a cambiar o borrar algo | `impact SÍMBOLO`, mirar también los `guess` | respuesta en el chat: quién lo nota y qué tests hay. Mapa solo si lo pide |
 | Tiene un error | `trace`, y `show` desde donde revienta hacia arriba: la causa suele estar en quién dio el valor, no en la línea del error. Si no hay traza, `path` desde la entrada | en el chat: causa con `archivo:línea`, qué está comprobado y qué supones. Mapa solo si ayuda |
-| Documenta para otros | un JSON por flujo, `build` con todos (`.html`, o `.md` para una wiki o un PR), `check` en CI | página o documento con varios flujos |
+| Documenta para otros | un JSON por flujo, `build` con todos (`.html`, o `.md` para README, wiki o PR), `check` en CI | página o documento |
 | Quiere entrar en una tarjeta de un mapa hecho | otro flujo que empiece en esa función; no engordes el mapa por encima de 16 | mapa nuevo, o `build` con los dos |
 
 Si una respuesta corta basta, no hagas un mapa. Para saltar a una definición, el editor es mejor.
+
+**Si la entrega es un `.md`:** los enlaces son relativos a la carpeta del fichero, así que escríbelo donde se va a publicar (para un README, `--out docs/flujo.md` y un enlace, o `--out` junto al README si lo van a pegar dentro), no en `.code-flow-map/`. No lleva examen: sáltate ese paso. Las notas se leen sin ti: una frase cada una.
 
 Tests: pide o genera un informe de cobertura y pásalo con `--coverage` a `diff` y `build` (lcov, JSON de coverage.py, Cobertura, JaCoCo o perfil de Go). Sin él, "no test seen" se equivoca más de la mitad de las veces: nunca digas que algo no tiene tests basándote solo en eso.
 
@@ -90,7 +92,7 @@ Tests: pide o genera un informe de cobertura y pásalo con `--coverage` a `diff`
 2. **Traza.** Confirma el punto de entrada real en los scripts de arranque. Sigue con `show` en cada salto. Una línea con `!` significa que el flujo entra en una librería o framework y sigue dentro: averigua a qué código del repo vuelve (registro, subclase, configuración) y enlázalo con `proof`, o dilo en el mapa. No lo des por terminado ahí. Quita lo que no cuenta la historia (logs, utilidades, validaciones menores).
 3. **Busca lo que ninguna llamada muestra:** interfaces, inyección, registros, callbacks, eventos, colas, rutas HTTP, ficheros de configuración. Es lo más valioso del mapa. Cada enlace así lleva en `proof` una cita literal que lo demuestre de verdad, no una que solo exista.
    **Si el flujo lee o escribe datos**, el programa no lo detecta: búscalo tú.
-   - Pon la tabla como tarjeta (migración, `.sql` o modelo, con `file` y `ranges`) y enlázala con `proof`.
+   - Cada tabla o trigger que intervenga es una tarjeta (migración, `.sql` o modelo, con `file`, `ranges`, `name` y `group: "Base de datos"`), enlazada con `proof`.
    - Mira qué hace la base por su cuenta en esa operación: triggers, funciones SQL, permisos por fila (RLS) y borrados en cascada. Lo que cambie el resultado va como tarjeta o `warn`.
    - Si el esquema o esas reglas no están en el repo, dilo en el mapa; no los supongas. No te conectes a ninguna base de datos.
 4. **Escribe el JSON** según `references/format.md`. `note` dice por qué existe la pieza o qué sorprende; nunca repite el código.

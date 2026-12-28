@@ -1011,6 +1011,10 @@ def cmd_overview(r, a):
            re.match(r"\s*@(\w+\.)?(route|get|post|put|delete|patch|command|cli|task|app|GetMapping|PostMapping|RequestMapping|Scheduled|EventListener)\b", (r.lines[s.file][s.start - 1:s.start] or [""])[0]))]
     for s in ent[:25]:
         print("  " + at(r, s))
+    scripts = [(f, n) for f in r.imports if f.endswith(".py") and not TESTS.search(f)
+               for n, t in enumerate(r.lines[f], 1) if re.match(r"""if __name__\s*==\s*['"]__main__['"]""", t)]
+    for f, n in scripts[:10]:
+        print(f"  {f}:{n} (run directly)")
     if len(ent) > 25:
         print(f"  ... and {len(ent) - 25} more")
     print("\nMost used:")
@@ -1583,14 +1587,16 @@ def cmd_diff(r, a):
 # ---------- checking and drawing a flow
 GENERIC = {"index", "route", "page", "main", "mod", "init", "__init__", "src", "app", "get", "post", "put", "patch", "delete",
            "constructor", "initialize", "__construct", "run", "handle"}
+# words that say what a card without a symbol is, not which one it is
+KINDS = {"table", "tabla", "trigger", "policy", "file", "config", "queue", "route", "job", "view", "schema", "the", "de", "la", "el", "and", "rls"}
 
 
 def names_it(r, proof, card):
     """Does this quote say anything about the destination? The destination's own definition does not count."""
     sym, f, text = card.get("_sym"), card.get("file", ""), proof["text"]
     stem = os.path.basename(f).split(".")[0]
-    words = {stem} | ({sym.name, sym.parent} if sym else set(card.get("name", "").split()[-1:]))
-    words = {w for w in words if w and w.lower() not in GENERIC}
+    named = {sym.name, sym.parent} if sym else {w for w in re.findall(r"[A-Za-z_][\w.]*", card.get("name", "")) if w.lower() not in KINDS}
+    words = {w for w in {stem} | named if w and w.lower() not in GENERIC}
     if sym and proof.get("file") == f and sym.start <= proof["line"] <= sym.end:
         lines = r.text(f)
         own = next((n for n in range(sym.start, sym.end + 1) if sym.name in lines[n - 1] and not lines[n - 1].lstrip().startswith("@")), None)
@@ -1847,7 +1853,7 @@ def report(errors, stats):
     if errors:
         print("Nothing generated:\n- " + "\n- ".join(errors), file=sys.stderr)
         sys.exit(1)
-    names = {"exact": "checked at both ends", "via": "through an interface, the quote says which implementation", "proof": "backed by a quote", "maybe": "one of several possible targets", "unsure": "not verified"}
+    names = {"exact": "calls checked in the code", "via": "through an interface, the quote says which implementation", "proof": "backed by a quote", "maybe": "one of several possible targets", "unsure": "not verified"}
     print("; ".join(f"{stats[k]} {v}" for k, v in names.items() if stats[k]))
 
 
@@ -1882,8 +1888,9 @@ def cmd_stamp(r, a):
         print(f"{len(now)} cards stamped in {f}")
 
 
-def markdown(data, out):
-    """The same flows as a document with a diagram, for a wiki or a pull request."""
+def markdown(data, out, code=False):
+    """The same flows as a document with a diagram, to paste into a README, a wiki or a pull request.
+    Without `code` it stays short and goes stale more slowly: the links lead to the real lines."""
     es = data["lang"] == "es"
     say = lambda s, e: s if es else e
     flat = lambda t: re.sub(r"\s+", " ", str(t)).strip()
@@ -1893,15 +1900,21 @@ def markdown(data, out):
     for flow in data["flows"]:
         names = {c["id"]: c.get("name") or c.get("symbol", "").split("@")[0] or os.path.basename(c["file"]) for c in flow["cards"]}
         node = lambda i: "n_" + i.replace("-", "_")
-        md += [f"# {flow['title']}", "", flow.get("summary", ""), "", "```mermaid", "flowchart TD"]
-        md += [f'  {node(c["id"])}["{i}. {safe(names[c["id"]])}"]' for i, c in enumerate(flow["cards"], 1)]
+        md += [f"## {flow['title']}", "", flow.get("summary", ""), "", "```mermaid", "flowchart TD"]
+        groups = {}
+        for i, c in enumerate(flow["cards"], 1):
+            groups.setdefault(flat(c.get("group", "")), []).append(f'{node(c["id"])}["{i}. {safe(names[c["id"]])}"]')
+        for k, (group, nodes) in enumerate(groups.items()):
+            md += [f'  subgraph g{k}["{safe(group)}"]', *(f"    {n}" for n in nodes), "  end"] if group else [f"  {n}" for n in nodes]
+        direct = lambda e: e.get("trust") in ("exact", "via")
         for e in flow["edges"]:
-            checked = e.get("trust") in ("exact", "via")
-            how = "" if checked else say("según una cita", "backed by a quote") if e.get("trust") == "proof" else say("sin comprobar", "not verified")
-            label = flat(e.get("label", "")) + (f" ({how})" if how else "")
-            md.append(f'  {node(e["from"])} {"-->" if checked else "-.->"}' + (f'|"{safe(label)}"|' if label.strip() else "") + f' {node(e["to"])}')
-        md += ["```", "", say("Línea continua: llamada comprobada en el código. Punteada: no hay una llamada directa; la etiqueta dice si la apoya una cita.",
-                              "Solid line: a call checked in the code. Dotted: not a direct call; the label says whether a quote backs it."), ""]
+            doubt = say(" (sin comprobar)", " (not verified)") if e.get("trust") in ("maybe", "unsure") else ""
+            label = flat(e.get("label", "")) + doubt
+            md.append(f'  {node(e["from"])} {"-->" if direct(e) else "-.->"}' + (f'|"{safe(label)}"|' if label.strip() else "") + f' {node(e["to"])}')
+        md += ["```", ""]
+        if not all(direct(e) for e in flow["edges"]):
+            md += [say("Línea continua: una función llama a otra. Punteada: la relación no es una llamada directa (una consulta, un disparador, configuración…).",
+                       "Solid line: one function calls another. Dotted: not a direct call (a query, a trigger, configuration…)."), ""]
         for i, c in enumerate(flow["cards"], 1):
             rows = c.get("code", [])
             first = rows[0][0] if rows else 1
@@ -1909,7 +1922,12 @@ def markdown(data, out):
                 link = os.path.relpath(os.path.join(data["root"], c["file"]), base).replace(os.sep, "/")
             except ValueError:  # another drive on Windows
                 link = c["file"]
-            md += [f"## {i}. {names[c['id']]}", "", f"[`{c['file']}:{first}`](<{link}#L{first}>)", ""]
+            where_ = f"[`{c['file']}:{first}`](<{link}#L{first}>)"
+            if not code:
+                line = f"{i}. **{names[c['id']]}** · {where_}" + (f": {flat(c['note'])}" if c.get("note") else "")
+                md += [line + "\\", f"   ⚠️ {flat(c['warn'])}"] if c.get("warn") else [line]
+                continue
+            md += [f"### {i}. {names[c['id']]}", "", where_, ""]
             if c.get("note"):
                 md += [c["note"], ""]
             if c.get("warn"):
@@ -1925,12 +1943,13 @@ def markdown(data, out):
             while any(fence in t for t in body):
                 fence += "`"
             md += [fence + c["file"].rsplit(".", 1)[-1], *body, fence, ""]
-        for e in flow["edges"]:
-            if e.get("proof"):
-                md.append(f"- **{safe(names[e['from']])} → {safe(names[e['to']])}**, " + say("apoyado en ", "backed by ")
-                          + "; ".join(f"`{p['file']}:{p['line']}`" for p in e["proof"]))
+        proofs = [e for e in flow["edges"] if e.get("proof")]
+        if proofs:
+            md += ["", "<details>", "<summary>" + say("En qué se apoyan las líneas sin llamada directa", "What the other links rest on") + "</summary>", ""]
+            md += [f"- {safe(names[e['from']])} → {safe(names[e['to']])}: " + "; ".join(f"`{p['file']}:{p['line']}`" for p in e["proof"]) for e in proofs]
+            md += ["", "</details>"]
         if flow.get("terms"):
-            md += ["", say("## Términos", "## Terms"), ""] + [f"- **{t['term']}**: {flat(t['means'])}" for t in flow["terms"]]
+            md += ["", say("**Términos**", "**Terms**"), ""] + [f"- **{t['term']}**: {flat(t['means'])}" for t in flow["terms"]]
         md.append("")
     return "\n".join(md)
 
@@ -1956,7 +1975,7 @@ def cmd_build(r, a):
     if hidden[0]:
         print(f"{hidden[0]} values that look like secrets were redacted in the page")
     if str(a.out).lower().endswith((".md", ".markdown")):
-        save(a.out, markdown({**data, "root": str(r.root)}, a.out))
+        save(a.out, markdown({**data, "root": str(r.root)}, a.out, getattr(a, "code", False)))
         print(f"-> {a.out}")
         return
     blob = json.dumps(data, ensure_ascii=False, separators=(",", ":")).replace("<", "\\u003c").replace("\u2028", "\\u2028").replace("\u2029", "\\u2029")
@@ -2000,6 +2019,7 @@ def main():
     q.add_argument("flows", nargs="+")
     q = cmd("build", cmd_build, "verify flows and write the interactive page")
     q.add_argument("flows", nargs="+"); q.add_argument("--out", required=True); q.add_argument("--lang", choices=["es", "en"], default="en"); q.add_argument("--coverage", help="report of your test run: lcov, coverage.py JSON, Cobertura or JaCoCo XML, Go cover profile")
+    q.add_argument("--code", action="store_true", help="Markdown only: include the code of every card")
     q.add_argument("--name"); q.add_argument("--editor", action="store_true", help="link lines to VS Code (writes your local path in the page)")
     a = p.parse_args()
     a.fn(open_repo(a.root), a)

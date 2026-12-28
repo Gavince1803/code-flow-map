@@ -44,7 +44,7 @@ def main():
     run("stamp", "draft.json", expect="")
     run("check", "draft.json", expect="")
     run("build", "draft.json", "--out", "map.html", "--lang", "es", expect="map.html")
-    run("build", "draft.json", "--out", "docs/map.md", "--lang", "es", expect="map.md")
+    run("build", "draft.json", "--out", "docs/map.md", "--lang", "es", "--code", expect="map.md")
     assert "sin excepción" in (root / "docs" / "map.md").read_text(encoding="utf-8")
     assert json.loads((root / "draft.json").read_text(encoding="utf-8"))["cards"]
 

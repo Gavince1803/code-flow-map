@@ -209,7 +209,7 @@ def test_every_command_runs(tmp_path, capsys):
     cfm.cmd_draft(r, args(symbol="main", out=str(tmp_path / "f.json")))
     cfm.cmd_check(r, args(flows=[str(tmp_path / "f.json")]))
     out = capsys.readouterr().out
-    assert "Most used" in out and "low (a.py)" in out and "checked at both ends" in out
+    assert "Most used" in out and "low (a.py)" in out and "calls checked in the code" in out
 
 
 def test_diff_reports_removed_function_still_called(tmp_path, capsys):
@@ -602,7 +602,10 @@ def test_build_writes_markdown_with_a_diagram(tmp_path):
                                                  "edges": [{"from": "run", "to": "low", "at": "low()", "label": 'say "hi"'}]}))
     cfm.cmd_build(r, args(flows=[str(tmp_path / "f.json")], out=str(tmp_path / "docs" / "m.md"), lang="en", coverage=None, name=None, editor=False))
     md = (tmp_path / "docs" / "m.md").read_text()
-    assert 'n_run -->|"say \'hi\'"| n_low' in md and "Solid line" in md and "```mermaid" in md and "<../a.py#L4>" in md and "Starts." in md
+    assert 'n_run -->|"say \'hi\'"| n_low' in md and "```mermaid" in md and md.startswith("## T")
+    assert "1. **run** · [`a.py:4`](<../a.py#L4>): Starts." in md and "```py" not in md and "<details>" not in md
+    cfm.cmd_build(r, args(flows=[str(tmp_path / "f.json")], out=str(tmp_path / "m2.md"), lang="en", coverage=None, name=None, editor=False, code=True))
+    assert "```py\ndef run():" in (tmp_path / "m2.md").read_text()
 
 
 def test_trace_keeps_the_stacks_of_a_log_apart(tmp_path, capsys):
@@ -685,3 +688,21 @@ def test_a_minified_bundle_is_left_out(tmp_path, capsys):
     assert [s.name for s in r.syms] == ["run"]
     cfm.cmd_overview(r, args())
     assert "minified" in capsys.readouterr().out
+
+
+def test_tables_are_grouped_in_the_diagram_and_run_directly_scripts_are_listed(tmp_path, capsys):
+    r = repo(tmp_path, main_DOT_py="def save(db):\n    db.run('INSERT INTO orders VALUES (1)')\n\nif __name__ == '__main__':\n    save(None)\n",
+             db__schema_DOT_sql="CREATE TABLE orders (id int);\n")
+    flow = {"title": "T", "cards": [{"id": "save", "symbol": "save"},
+                                    {"id": "orders", "name": "tabla orders + trigger x", "group": "Base de datos", "file": "db/schema.sql", "ranges": [[1, 1]]}],
+            "edges": [{"from": "save", "to": "orders", "at": "INSERT INTO orders", "proof": [{"file": "db/schema.sql", "text": "CREATE TABLE orders"}]}]}
+    (tmp_path / "f.json").write_text(json.dumps(flow))
+    cfm.cmd_build(r, args(flows=[str(tmp_path / "f.json")], out=str(tmp_path / "m.md"), lang="es", coverage=None, name=None, editor=False, code=False))
+    md, err = (tmp_path / "m.md").read_text(encoding="utf-8"), capsys.readouterr().err
+    assert 'subgraph g1["Base de datos"]' in md and "-.->" in md and "<details>" in md and "según una cita" not in md
+    assert "no quote names" not in err  # "tabla orders + trigger x" is named by CREATE TABLE orders
+    seed = {"name": "datos iniciales", "file": "db/schema.sql"}
+    assert cfm.names_it(r, {"file": "main.py", "line": 1, "text": 'open("db/schema.sql")'}, seed)  # the file name still counts
+    assert not cfm.names_it(r, {"file": "main.py", "line": 1, "text": "a table"}, {"name": "tabla table", "file": "db/schema.sql"})
+    cfm.cmd_overview(r, args())
+    assert "main.py:4 (run directly)" in capsys.readouterr().out
