@@ -1,4 +1,4 @@
-import json, pathlib, subprocess, sys
+import json, pathlib, re, subprocess, sys
 import pytest
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent / "scripts"))
@@ -568,3 +568,38 @@ def test_big_repo_index_is_reused_until_a_file_changes(tmp_path, monkeypatch):
     monkeypatch.setenv("CFM_CACHE_AFTER", "0")
     (tmp_path / "p" / "a.py").write_text("def two():\n    pass\n")
     assert [s.name for s in cfm.open_repo(tmp_path / "p").syms] == ["two"]
+
+
+TRACES = {
+    "py": ('Traceback (most recent call last):\n  File "/home/x/My Project/src/a.py", line 6, in run\n    helper()\n  File "/home/x/My Project/src/a.py", line 2, in helper\nValueError\n',
+           "def helper():\n    raise ValueError\n\n\ndef run():\n    helper()\n", [6, 2]),
+    "js": ("/srv/app/src/a.js:2\n  return x.a\n\nTypeError: no\n    at helper (/srv/app/src/a.js:2:10)\n    at run (/srv/app/src/a.js:5:3)\n    at node:internal/x:1:1\n",
+           "function helper(x) {\n  return x.a\n}\nfunction run() {\n  helper()\n}\n", [5, 2]),
+    "java": ("java.lang.RuntimeException\n\tat com.x.A.helper(A.java:2)\n\tat com.x.A.run(A.java:3)\n\tat java.base/Thread.run(Thread.java:833)\n",
+             "class A {\n  void helper() {}\n  void run() { helper(); }\n}\n", [3, 2]),
+    "go": ("panic: no\n\ngoroutine 1 [running]:\nmain.helper(...)\n\t/go/src/p/src/a.go:2 +0x1d\nmain.run()\n\t/go/src/p/src/a.go:3 +0x2\n",
+           "package main\nfunc helper() { panic(1) }\nfunc run() { helper() }\n", [3, 2]),
+}
+
+
+@pytest.mark.parametrize("ext", TRACES)
+def test_trace_reads_a_stack_back_caller_first(tmp_path, capsys, ext):
+    log, code, lines = TRACES[ext]
+    name = "src__com__x__A_DOT_java" if ext == "java" else f"src__a_DOT_{ext}"
+    r = repo(tmp_path, **{name.replace("__com__x__", "__"): code})
+    (tmp_path / "log.txt").write_text(log)
+    cfm.cmd_trace(r, args(log=str(tmp_path / "log.txt"), out=str(tmp_path / "t.json")))
+    got = [int(x) for x in re.findall(r"^\d+\. .*:(\d+)\)", capsys.readouterr().out, re.M)]
+    assert got == lines
+    flow = json.loads((tmp_path / "t.json").read_text())
+    assert len(flow["edges"]) == 1 and not flow["edges"][0].get("unsure")
+    assert not cfm.load_flow(r, tmp_path / "t.json")[1]
+
+
+def test_build_writes_markdown_with_a_diagram(tmp_path):
+    r = repo(tmp_path, a_DOT_py="def low():\n    pass\n\ndef run():\n    low()\n")
+    (tmp_path / "f.json").write_text(json.dumps({"title": "T", "cards": [{"id": "run", "symbol": "run", "note": "Starts."}, {"id": "low", "symbol": "low"}],
+                                                 "edges": [{"from": "run", "to": "low", "at": "low()", "label": 'say "hi"'}]}))
+    cfm.cmd_build(r, args(flows=[str(tmp_path / "f.json")], out=str(tmp_path / "docs" / "m.md"), lang="en", coverage=None, name=None, editor=False))
+    md = (tmp_path / "docs" / "m.md").read_text()
+    assert 'n_run -->|"say \'hi\'"| n_low' in md and "```mermaid" in md and "<../a.py#L4>" in md and "Starts." in md

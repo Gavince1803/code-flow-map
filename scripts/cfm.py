@@ -1040,6 +1040,72 @@ def show_outside(r, s):
         print("--- also calls, not followed: " + ", ".join(names[:12]) + (f", +{len(names) - 12}" if len(names) > 12 else ""))
 
 
+_EXTS = "|".join(sorted(EXT, key=len, reverse=True))
+# tried in order: Python's quoted path and `(path:line)` may hold spaces; then bare `path:line`, `path:line 7`, `x.php(12)`
+FRAMES = [re.compile(rf'''"([^"]+\.(?:{_EXTS}))", line (\d+)'''),
+          re.compile(rf"\(((?:[^()]|\([^()]*\))+?\.(?:{_EXTS})):(\d+)"),
+          re.compile(rf"((?:[A-Za-z]:)?(?:[\w$@\-./\\\[\]+~]|\([\w-]+\)/)+\.(?:{_EXTS}))(?::line\s+|:|\()(\d+)")]
+OUTSIDE = re.compile(r"(^|/)(node_modules|site-packages|dist-packages|vendor)/|^/usr/|^node:|<frozen")
+
+
+def frame_file(r, path, line):
+    """The files of the repo that a path printed by a runtime can mean."""
+    p = path.replace("\\", "/").removeprefix("webpack://").removeprefix("file://")
+    if OUTSIDE.search(p):
+        return []
+    hits = [f for f in r.imports if p == f or p.endswith("/" + f)]
+    if hits:
+        return [max(hits, key=len)]
+    hits = [f for f in r.imports if f.endswith("/" + p.removeprefix("./"))]
+    if len(hits) > 1:  # Java prints only the file name: the package on the same line tells them apart
+        said = [f for f in hits if (m := re.search(r"\bat\s+((?:[a-z_]\w*\.)+)", line)) and m[1].replace(".", "/") + p in f]
+        hits = said or hits
+    return hits
+
+
+def cmd_trace(r, a):
+    """A stack trace or error log, read back into the functions of this repo, caller first."""
+    text = pathlib.Path(a.log).read_text(encoding="utf-8", errors="replace") if a.log and a.log != "-" else sys.stdin.read()
+    frames, outside = [], 0
+    for row in text.splitlines():
+        m = next((m for rx_ in FRAMES if (m := rx_.search(row))), None)
+        if m:
+            files, n = frame_file(r, m[1], row), int(m[2])
+            files = [f for f in files if 0 < n <= len(r.lines[f])]
+            if not files:
+                outside += 1
+            elif not frames or frames[-1][:2] != (files[0], n):  # Node prints the failing line twice
+                inside = [s for s in r._funcs.get(files[0], []) if s.start <= n <= s.end]
+                frames.append((files[0], n, min(inside, key=lambda s: s.end - s.start) if inside else None, files[1:]))
+    if not frames:
+        sys.exit("No line of this repo found in that text." + (f" {outside} point outside it." if outside else ""))
+    if "Traceback (most recent call last)" not in text:  # everyone but Python prints the innermost call first
+        frames.reverse()
+    print(f"{len(frames)} frames in this repo, caller first" + (f" ({outside} outside it, not shown)" if outside else "") + ":\n")
+    for i, (f, n, s, others) in enumerate(frames, 1):
+        print(f"{i}. {s.qual if s else '(top level)'} ({f}:{n})" + (f"  or: {', '.join(others[:3])}" if others else ""))
+        print(f"     {redact(r.lines[f][n - 1].strip(), [0])[:160]}")
+    print("\nThe last one is where it was raised. The cause is often earlier: follow where its values come from with `show`.")
+    if not a.out:
+        return
+    used, cards, edges = set(), {}, []
+    for f, n, s, _ in frames:
+        if s and s.key not in cards:
+            cards[s.key] = (slug(s.qual, used), s)
+    for (f, n, s, _), (g, _, t, _) in zip(frames, frames[1:]):
+        if not s or not t or s.key == t.key or any(e["from"] == cards[s.key][0] and e["to"] == cards[t.key][0] for e in edges):
+            continue
+        direct = [c for c in r.within(s) if c.line == n and c.level != "guess" and any(x.key == t.key for x in r.lands(c))]
+        edge = {"from": cards[s.key][0], "to": cards[t.key][0], "at": direct[0].name if direct else r.lines[f][n - 1].strip(), "line": n, "label": ""}
+        edges.append(edge if direct else {**edge, "unsure": True})
+    where_ = frames[-1]
+    flow = {"title": "Error trace", "summary": "", "quiz": [], "edges": edges,
+            "cards": [{"id": i, "symbol": f"{s.qual}@{s.start}" if len(r.find(s.qual, s.file)) > 1 else s.qual, "file": s.file, "note": "",
+                       **({"warn": f"Raised here, line {where_[1]}."} if where_[2] and s.key == where_[2].key else {})} for i, s in cards.values()]}
+    save(a.out, json.dumps(flow, ensure_ascii=False, indent=1))
+    print(f"{len(cards)} cards, {len(edges)} arrows -> {a.out}. Add title and notes, then build.")
+
+
 def tests_of(r, s):
     """(test files that reach it by resolved calls, others that only might, because some name matches)."""
     def files(guess):
@@ -1707,6 +1773,58 @@ def cmd_stamp(r, a):
         print(f"{len(now)} cards stamped in {f}")
 
 
+def markdown(data, out):
+    """The same flows as a document with a diagram, for a wiki or a pull request."""
+    es = data["lang"] == "es"
+    say = lambda s, e: s if es else e
+    flat = lambda t: re.sub(r"\s+", " ", str(t)).strip()
+    safe = lambda t: flat(t).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace('"', "'").replace("|", "/")
+    base = os.path.dirname(os.path.abspath(out))
+    md = []
+    for flow in data["flows"]:
+        names = {c["id"]: c.get("name") or c.get("symbol", "").split("@")[0] or os.path.basename(c["file"]) for c in flow["cards"]}
+        node = lambda i: "n_" + i.replace("-", "_")
+        md += [f"# {flow['title']}", "", flow.get("summary", ""), "", "```mermaid", "flowchart TD"]
+        md += [f'  {node(c["id"])}["{i}. {safe(names[c["id"]])}"]' for i, c in enumerate(flow["cards"], 1)]
+        for e in flow["edges"]:
+            checked = e.get("trust") in ("exact", "via")
+            label = flat(e.get("label", "")) + ("" if checked else say(" (sin comprobar)", " (not verified)"))
+            md.append(f'  {node(e["from"])} {"-->" if checked else "-.->"}' + (f'|"{safe(label)}"|' if label.strip() else "") + f' {node(e["to"])}')
+        md += ["```", "", say("Línea continua: llamada comprobada en el código. Punteada: no se pudo comprobar.",
+                              "Solid line: a call checked in the code. Dotted: it could not be checked."), ""]
+        for i, c in enumerate(flow["cards"], 1):
+            rows = c.get("code", [])
+            first = rows[0][0] if rows else 1
+            try:
+                link = os.path.relpath(os.path.join(data["root"], c["file"]), base).replace(os.sep, "/")
+            except ValueError:  # another drive on Windows
+                link = c["file"]
+            md += [f"## {i}. {names[c['id']]}", "", f"[`{c['file']}:{first}`](<{link}#L{first}>)", ""]
+            if c.get("note"):
+                md += [c["note"], ""]
+            if c.get("warn"):
+                md += [f"> ⚠️ {flat(c['warn'])}", ""]
+            body, skipped = [], False
+            for row in rows:
+                if len(row) > 2:
+                    skipped = True
+                    continue
+                body += ["    …"] * skipped + [row[1].rstrip()]
+                skipped = False
+            fence = "```"
+            while any(fence in t for t in body):
+                fence += "`"
+            md += [fence + c["file"].rsplit(".", 1)[-1], *body, fence, ""]
+        for e in flow["edges"]:
+            if e.get("proof"):
+                md.append(f"- **{safe(names[e['from']])} → {safe(names[e['to']])}**, " + say("apoyado en ", "backed by ")
+                          + "; ".join(f"`{p['file']}:{p['line']}`" for p in e["proof"]))
+        if flow.get("terms"):
+            md += ["", say("## Términos", "## Terms"), ""] + [f"- **{t['term']}**: {flat(t['means'])}" for t in flow["terms"]]
+        md.append("")
+    return "\n".join(md)
+
+
 def cmd_build(r, a):
     flows, errors, stats = [], [], collections.Counter()
     cov = read_coverage(r, a.coverage) if getattr(a, "coverage", None) else None
@@ -1727,6 +1845,10 @@ def cmd_build(r, a):
     data = redact(data, hidden)
     if hidden[0]:
         print(f"{hidden[0]} values that look like secrets were redacted in the page")
+    if str(a.out).lower().endswith((".md", ".markdown")):
+        save(a.out, markdown({**data, "root": str(r.root)}, a.out))
+        print(f"-> {a.out}")
+        return
     blob = json.dumps(data, ensure_ascii=False, separators=(",", ":")).replace("<", "\\u003c").replace("\u2028", "\\u2028").replace("\u2029", "\\u2029")
     page = (HERE.parent / "assets" / "template.html").read_text(encoding="utf-8")
     title = flows[0]["title"] if len(flows) == 1 else data["repo"]
@@ -1758,6 +1880,8 @@ def main():
     q.add_argument("start"); q.add_argument("end")
     q = cmd("draft", cmd_draft, "first version of a flow from an entry point")
     q.add_argument("symbol"); q.add_argument("--file"); q.add_argument("--depth", type=int, default=3); q.add_argument("--max", type=int, default=12); q.add_argument("--out")
+    q = cmd("trace", cmd_trace, "find the functions a stack trace or error log passed through")
+    q.add_argument("log", nargs="?", help="file with the trace; without it, read from standard input"); q.add_argument("--out")
     q = cmd("diff", cmd_diff, "what a change touches, who uses it and which tests reach it")
     q.add_argument("base", nargs="?", default="HEAD", help="branch, tag or commit to compare with"); q.add_argument("--coverage", help="report of your test run: lcov, coverage.py JSON, Cobertura or JaCoCo XML, Go cover profile"); q.add_argument("--max", type=int, default=12); q.add_argument("--out")
     q = cmd("stamp", cmd_stamp, "record the code each note was written for, so check can tell when it changes")
