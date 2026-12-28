@@ -71,6 +71,12 @@ FUNCS = {"function_definition", "method_declaration", "constructor_declaration",
 ARROWS = {"arrow_function", "function_expression", "generator_function", "function"}
 SELF = {"this", "self", "super", "super()", "$this", "cls", "Self", "static", "parent", "base"}
 JS = {"javascript", "typescript", "tsx"}
+# names every JavaScript file sees without importing them: a repo type called the same is another thing
+WEB = set("""AbortController AbortSignal Array ArrayBuffer Audio Blob Boolean Buffer Cache Comment Console Crypto CryptoKey Date
+Document DOMException Element Error Event EventTarget File FileReader FormData Function Headers History HTMLElement Image Iterator JSON
+Location Lock Map Math MessageChannel MessagePort Navigator Node Notification Number Object Option Performance Promise Proxy Range
+RegExp ReadableStream Request Response Screen Selection Set Storage String Symbol Text TextDecoder TextEncoder TransformStream URL
+URLSearchParams WeakMap WeakSet WebSocket Window Worker WritableStream""".split())
 CTORS = ("__init__", "__new__", "__post_init__", "constructor", "initialize", "__construct")
 # places where a bare name hands a function over instead of calling it
 HANDS = {"arguments", "argument_list", "decorator", "keyword_argument", "pair", "list", "tuple", "array", "return_statement",
@@ -194,6 +200,7 @@ class Repo:
         self.all_files = list_files(self.root)
         self.syms, self.calls, self.lines, self.imports, self.broken, self.default = [], [], {}, {}, [], {}
         self.local_imports = collections.defaultdict(list)
+        self.type_only = collections.defaultdict(set)
         self.static, self._outer, self._by_file, self._funcs, self._text = collections.defaultdict(list), {}, {}, collections.defaultdict(list), {}
         self._types, self._elsewhere, self._holds, self._tops, self._kin = {}, {}, set(), [], {}
         for f in self.all_files:
@@ -452,6 +459,8 @@ class Repo:
                 for part in re.findall(r"[\w$]+(?:\s+as\s+[\w$]+)?", re.sub(r"\bfrom\b.*$|^import(\s+type)?|\btype\b", " ", s, flags=re.S)):
                     w = re.split(r"\s+as\s+", part)
                     imp[w[-1]] = (m.group(1), w[0])
+                    if re.match(r"import\s+type\b", s) or re.search(rf"\btype\s+(?:[\w$]+\s+as\s+)?{re.escape(w[-1])}\b", s):
+                        self.type_only[f].add(w[-1])
         elif lang == "python" and t == "import_from_statement":
             mod = txt(n.child_by_field_name("module_name"))
             for c in n.children_by_field_name("name"):
@@ -646,7 +655,8 @@ class Repo:
                 want = posixpath.normpath(posixpath.join(base, mod.lstrip(".").replace(".", "/")))
             else:
                 want = posixpath.normpath(posixpath.join(base, mod))
-            hit = lambda s: (r := re.sub(r"\.\w+$", "", s.file)) == want or re.sub(r"\.\w+$", "", want) == r or re.sub(r"/(index|__init__|mod)$", "", r) == want or os.path.dirname(s.file) == want
+            hit = lambda s: (r := re.sub(r"\.\w+$", "", s.file)) == want or re.sub(r"\.\w+$", "", want) == r or re.sub(r"/(index|__init__|mod)$", "", r) == want \
+                or os.path.dirname(s.file) == want and (not TESTS.search(s.file) or bool(TESTS.search(f)))
         else:
             tail = re.sub(r"^[@~]/", "", mod)
             tail = tail.replace(".", "/") if f.endswith((".py", ".java")) else tail
@@ -705,6 +715,10 @@ class Repo:
         if re.search(rf"\b{v}\s*(:=|=(?!=))|\bas\s+{v}\b|\bfor\s+.*\b{v}\b.*\b(in|of|range)\b|\b{v}\s*(,[^()\n]*)?\)?\s*(->|=>)|(?m:^)[ \t]*(?:\w+[ \t]*,[ \t]*)*{v}[ \t]*(?:,[ \t]*\w+[ \t]*)*=(?!=)", block):
             return True, None  # assigned here from something we cannot type: do not borrow a type from elsewhere
         return False, None
+
+    def _global(self, c, name, imp):
+        """Is `name` here the one every JavaScript file has, and not a class of this repo?"""
+        return c.lang in JS and name in WEB and name not in imp and not any(k.file == c.file for k in self.classes.get(name, ()))
 
     def _replaced(self, cls, name, at):
         """Some instance puts its own `self.name = ...` over the method of that name."""
@@ -772,6 +786,8 @@ class Repo:
         one = lambda found: self._narrow(c, found)
         if c.new or c.recv is None:
             source = imp.get(c.name)
+            if source and c.name in self.type_only.get(c.file, ()):  # `import type` gives no function to call
+                source = None
             if source:
                 real = [s for s in self.by_name.get(source[1] or c.name, []) if s.parent is None]
                 here = self._module(c.file, source[0], real)
@@ -837,6 +853,8 @@ class Repo:
             nested = [s for s in ok if s.parent == (orig or c.recv)]
             return one(nested) if nested else ([], "external")
         if c.recv in self.classes and c.lang != "go":
+            if self._global(c, c.recv, imp):
+                return [], "external"
             up, _ = self._family(c.recv, c.name, at)
             return self._pick(c, up, []) if up else ([], "external")
         own = [s for s in ok if s.parent == c.recv and s.file == c.file]
@@ -844,7 +862,7 @@ class Repo:
             return one(own)
         typ = self._type_of(c)
         if typ:
-            if typ not in self.classes:
+            if typ not in self.classes or self._global(c, typ, imp):
                 return [], "external"
             up, down = self._family(typ, c.name, at)
             return self._pick(c, up, down) if up or down else ([], "external")
@@ -1389,7 +1407,7 @@ def units(repo, f):
 def before(r, base, f):
     """The file as it was at `base`, indexed on its own."""
     old = Repo.__new__(Repo)
-    old.local_imports = collections.defaultdict(list)
+    old.local_imports, old.type_only = collections.defaultdict(list), collections.defaultdict(set)
     old.syms, old.calls, old.lines, old.imports, old.broken, old.static = [], [], {}, {}, [], collections.defaultdict(list)
     old.default = {}
     p = subprocess.run(["git", "-C", str(r.root), "show", f"{base}:./{f}"], capture_output=True)

@@ -655,3 +655,21 @@ def test_what_depends_on_runtime_is_not_called_exact(tmp_path):
     assert level("use", "stream") == "dispatch" and len(go(r, "use", "stream")[1]) == 2
     assert level("Cache.add", "size") == "dispatch"
     assert level("split", "check") == "dispatch"
+
+
+def test_a_browser_global_is_not_a_repo_type_with_the_same_name(tmp_path):
+    r = repo(tmp_path, src__types_DOT_ts="export interface Response {\n  text(): string\n}\nexport class Event {\n  static stop() {}\n}\n",
+             src__a_DOT_ts="export async function load(res: Response) {\n  await res.text()\n  Event.stop()\n}\n",
+             src__b_DOT_ts="import type { Response } from './types'\nexport function read(res: Response) {\n  res.text()\n}\n")
+    level = lambda f, name: next(c.level for c in r.calls if c.file == f and c.name == name)
+    assert level("src/a.ts", "text") == "external" and level("src/a.ts", "stop") == "external"
+    assert level("src/b.ts", "text") != "external"
+
+
+def test_a_type_import_does_not_bind_a_call_and_a_folder_import_skips_its_tests(tmp_path):
+    r = repo(tmp_path, src__index_DOT_ts="export type Child = string\n",
+             src__a_DOT_test_DOT_ts="export function Child() {}\nexport function helper() {}\n",
+             src__main_DOT_ts="import type { Child } from '.'\nimport { helper } from '.'\n"
+                              "const Child = vi.fn(() => 1)\nexport function run() {\n  Child()\n  helper()\n}\n")
+    found = {c.name: (c.level, [t.file for t in c.targets]) for c in r.calls if c.file == "src/main.ts"}
+    assert found["Child"][1] == ["src/main.ts"] and found["helper"][0] != "exact"
