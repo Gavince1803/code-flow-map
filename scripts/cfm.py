@@ -14,7 +14,7 @@ The program never guesses silently. Each call is resolved to a level:
   dispatch  the type is known but several implementations can answer
   guess     only the name matches
 """
-import argparse, collections, difflib, functools, hashlib, importlib, json, os, pathlib, re, subprocess, sys
+import argparse, collections, difflib, functools, gc, hashlib, importlib, json, os, pathlib, pickle, posixpath, re, subprocess, sys, time
 
 HERE = pathlib.Path(__file__).resolve().parent
 LANGS = {
@@ -161,6 +161,9 @@ UNPACKS = re.compile(r"\b(?:const|let|var)\s*[\[{]([^=;]{0,400})=")
 REQUIRED = re.compile(r"""\b(?:const|let|var)\s+(?:\{[^}]*\}|[\w$]+)\s*=\s*(?:await\s+)?(?:require|import)\(\s*['"][^\n]*""")
 
 
+rx = functools.lru_cache(None)(re.compile)  # patterns are built per variable name: keep them all
+
+
 def chained(text, i):
     """`x = Spec(">1").to_range()`: what is assigned is the result of the last call, not a Spec. `i` is the opening bracket."""
     if text[i] not in "(":
@@ -179,7 +182,7 @@ def list_files(root):
                              capture_output=True, check=True).stdout.decode("utf-8", "replace")
         names = [f for f in out.split("\0") if f]
     except (subprocess.CalledProcessError, FileNotFoundError):
-        names = [str(p.relative_to(root)) for p in root.rglob("*") if p.is_file()]
+        names = [p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_file()]
     return sorted(f for f in set(names) if not SKIP & set(pathlib.PurePath(f).parts[:-1]))
 
 
@@ -199,7 +202,7 @@ class Repo:
                 continue
             self._file(f, lang, p.read_bytes())
         mod = self.root / "go.mod"
-        m = re.search(r"^module\s+(\S+)", mod.read_text(errors="replace"), re.M) if mod.is_file() else None
+        m = re.search(r"^module\s+(\S+)", mod.read_text(encoding="utf-8", errors="replace"), re.M) if mod.is_file() else None
         self._module_name = m.group(1) if m else ""
         self.by_name, self.kids = collections.defaultdict(list), collections.defaultdict(list)
         self.members, self.classes = collections.defaultdict(list), collections.defaultdict(list)
@@ -264,7 +267,7 @@ class Repo:
         tree = parser(lang).parse(code)
         if tree.root_node.has_error:
             self.broken.append(f)
-        self.lines[f] = src.decode("utf-8", "replace").split("\n")
+        self.lines[f] = src.decode("utf-8", "replace").replace("\r\n", "\n").split("\n")  # Windows checkouts
         self.imports[f] = {}
         stack = [(tree.root_node, None, None, None)]
         while stack:
@@ -403,7 +406,7 @@ class Repo:
         """The function or class that `require(mod)` or `import x from mod` gives, seen from file `f`."""
         if not mod.startswith(".") or hops > 3:
             return []
-        want = os.path.normpath(os.path.join(os.path.dirname(f), mod)).replace(os.sep, "/")
+        want = posixpath.normpath(posixpath.join(os.path.dirname(f), mod))
         stem = "" if want == "." else want
         for g in [want] + [f"{stem}{e}" for e in (".js", ".ts", ".tsx", ".jsx", ".mjs", ".cjs")] + [f"{stem}{'/' if stem else ''}index{e}" for e in (".js", ".ts", ".tsx")]:
             if g in self.default:
@@ -621,9 +624,9 @@ class Repo:
                 up = len(mod) - len(mod.lstrip("."))
                 for _ in range(up - 1):
                     base = os.path.dirname(base)
-                want = os.path.normpath(os.path.join(base, mod.lstrip(".").replace(".", "/")))
+                want = posixpath.normpath(posixpath.join(base, mod.lstrip(".").replace(".", "/")))
             else:
-                want = os.path.normpath(os.path.join(base, mod))
+                want = posixpath.normpath(posixpath.join(base, mod))
             hit = lambda s: (r := re.sub(r"\.\w+$", "", s.file)) == want or re.sub(r"\.\w+$", "", want) == r or re.sub(r"/(index|__init__|mod)$", "", r) == want or os.path.dirname(s.file) == want
         else:
             tail = re.sub(r"^[@~]/", "", mod)
@@ -671,7 +674,7 @@ class Repo:
     def _declared(self, c, v, pats, block):
         """(settled, type) for the variable `v` in this piece of text."""
         for p in pats:
-            hits = [m[1] for m in re.finditer(p, block) if p is not pats[0] or not chained(block, m.end() - 1)]
+            hits = [m[1] for m in rx(p).finditer(block) if p is not pats[0] or not chained(block, m.end() - 1)]
             if hits:
                 first, last = hits[-1].split(".")[0], hits[-1].split(".")[-1]
                 if c.lang == "go" and first != last:  # pkg.Type is ours only if that package is a folder of this repo
@@ -833,6 +836,58 @@ class Repo:
 
 
 # ---------- commands for exploring
+def cache_path(root):
+    home = os.environ.get("XDG_CACHE_HOME") or (os.name == "nt" and os.environ.get("LOCALAPPDATA")) or pathlib.Path.home() / ".cache"
+    return pathlib.Path(home) / "code-flow-map" / (hashlib.sha1(str(root).encode()).hexdigest() + ".idx")
+
+
+def state(root, files):
+    """What the index depends on: this program and every file it read."""
+    h = hashlib.sha256(HERE.joinpath("cfm.py").read_bytes() + sys.version.encode())
+    for f in files:
+        if f.rsplit(".", 1)[-1].lower() in EXT or f == "go.mod":
+            try:
+                st = (root / f).stat()
+            except OSError:
+                continue
+            h.update(f"{f}\0{st.st_mtime_ns}\0{st.st_size}\0".encode())
+    return h.hexdigest().encode()
+
+
+def open_repo(folder):
+    """Index a repo. One that takes seconds is kept in the user's cache, outside the repo, until a file changes."""
+    root = pathlib.Path(folder).resolve()
+    if os.environ.get("CFM_NO_CACHE") or not root.is_dir():
+        return Repo(folder)
+    files, path = list_files(root), cache_path(root)
+    key = state(root, files)
+    try:
+        with open(path, "rb") as f:
+            if f.readline().strip() == key:
+                gc.disable()
+                try:
+                    r = pickle.load(f)
+                finally:
+                    gc.enable()
+                r.all_files = files
+                return r
+    except Exception:
+        pass  # no cache, or one that cannot be read: index again
+    start = time.monotonic()
+    r = Repo(folder)
+    if time.monotonic() - start > float(os.environ.get("CFM_CACHE_AFTER", 2)):
+        try:
+            path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            tmp = path.with_suffix(f".{os.getpid()}")
+            with open(tmp, "wb") as f:
+                f.write(key + b"\n")
+                pickle.dump(r, f, protocol=5)
+            os.replace(tmp, path)
+        except Exception:
+            pass  # the cache only saves time
+    return r
+
+
 def brief(r, f):
     """Shortest ending of a path that no other file shares: agents pay for every repeated folder."""
     if not hasattr(r, "_brief"):
@@ -1260,7 +1315,7 @@ def cmd_diff(r, a):
     if a.base.startswith("-"):
         sys.exit("The base must be a branch, tag or commit")
     tip = git(r, "rev-parse", "--verify", "--quiet", a.base + "^{commit}").strip()
-    fork = subprocess.run(["git", "-C", str(r.root), "merge-base", tip, "HEAD"], capture_output=True, text=True).stdout.strip()
+    fork = subprocess.run(["git", "-C", str(r.root), "merge-base", tip, "HEAD"], capture_output=True).stdout.decode().strip()
     base = fork or a.base
     if fork and fork != tip:
         print(f"Compared with {fork[:9]}, where this branch left {a.base}. What {a.base} changed since then is not counted.")
@@ -1664,7 +1719,7 @@ def cmd_build(r, a):
         flows.append(flow)
     report(errors, stats)
     try:
-        rev = subprocess.run(["git", "-C", str(r.root), "rev-parse", "--short", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
+        rev = subprocess.run(["git", "-C", str(r.root), "rev-parse", "--short", "HEAD"], capture_output=True, check=True).stdout.decode().strip()
     except (subprocess.CalledProcessError, FileNotFoundError):
         rev = ""
     data = {"repo": a.name or r.root.name, "rev": rev, "lang": a.lang, "editor": f"vscode://file/{r.root.as_posix().lstrip('/')}/" if a.editor else "", "flows": flows}
@@ -1682,6 +1737,9 @@ def cmd_build(r, a):
 
 
 def main():
+    for stream in (sys.stdin, sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace")
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
 
@@ -1710,7 +1768,7 @@ def main():
     q.add_argument("flows", nargs="+"); q.add_argument("--out", required=True); q.add_argument("--lang", choices=["es", "en"], default="en"); q.add_argument("--coverage", help="report of your test run: lcov, coverage.py JSON, Cobertura or JaCoCo XML, Go cover profile")
     q.add_argument("--name"); q.add_argument("--editor", action="store_true", help="link lines to VS Code (writes your local path in the page)")
     a = p.parse_args()
-    a.fn(Repo(a.root), a)
+    a.fn(open_repo(a.root), a)
 
 
 if __name__ == "__main__":

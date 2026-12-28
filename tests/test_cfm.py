@@ -545,3 +545,26 @@ def test_languages_without_a_parser_are_named(tmp_path, capsys):
     out = capsys.readouterr().out
     assert "NOT READ" in out and "Not read, so callers there do not show: Kotlin 1" in out
     assert "Not read: Kotlin 1" in r.one("g")[1]
+
+
+def test_windows_line_endings_do_not_change_the_code(tmp_path):
+    (tmp_path / "a.py").write_bytes(b"def f():\r\n    return 1\r\n")
+    r = cfm.Repo(tmp_path)
+    assert r.lines["a.py"][:2] == ["def f():", "    return 1"]
+
+
+def test_big_repo_index_is_reused_until_a_file_changes(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    monkeypatch.setenv("CFM_CACHE_AFTER", "0")
+    (tmp_path / "p").mkdir()
+    (tmp_path / "p" / "a.py").write_text("def one():\n    pass\n")
+    assert [s.name for s in cfm.open_repo(tmp_path / "p").syms] == ["one"]
+    saved = cfm.cache_path((tmp_path / "p").resolve())
+    assert saved.is_file()
+    monkeypatch.setattr(cfm.Repo, "__init__", None)  # a second run must not index
+    assert [s.name for s in cfm.open_repo(tmp_path / "p").syms] == ["one"]
+    monkeypatch.undo()
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    monkeypatch.setenv("CFM_CACHE_AFTER", "0")
+    (tmp_path / "p" / "a.py").write_text("def two():\n    pass\n")
+    assert [s.name for s in cfm.open_repo(tmp_path / "p").syms] == ["two"]
