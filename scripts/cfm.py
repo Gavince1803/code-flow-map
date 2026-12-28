@@ -1063,45 +1063,76 @@ def frame_file(r, path, line):
     return hits
 
 
-def cmd_trace(r, a):
-    """A stack trace or error log, read back into the functions of this repo, caller first."""
-    text = pathlib.Path(a.log).read_text(encoding="utf-8", errors="replace") if a.log and a.log != "-" else sys.stdin.read()
-    frames, outside = [], 0
+NEW_STACK = re.compile(r"^\s*(Traceback \(most recent call last\)|Caused by:|goroutine \d+ \[)")
+
+
+def read_stacks(r, text):
+    """The different stacks in a log, each caller first, with how often each shows up,
+    and how many lines point outside the repo."""
+    stacks, outside, gap, cur = [], 0, 0, None
     for row in text.splitlines():
+        if NEW_STACK.search(row):
+            cur = None
         m = next((m for rx_ in FRAMES if (m := rx_.search(row))), None)
-        if m:
-            files, n = frame_file(r, m[1], row), int(m[2])
-            files = [f for f in files if 0 < n <= len(r.lines[f])]
-            if not files:
-                outside += 1
-            elif not frames or frames[-1][:2] != (files[0], n):  # Node prints the failing line twice
-                inside = [s for s in r._funcs.get(files[0], []) if s.start <= n <= s.end]
-                frames.append((files[0], n, min(inside, key=lambda s: s.end - s.start) if inside else None, files[1:]))
-    if not frames:
+        if not m:
+            gap += 1
+            continue
+        if cur is None or gap > 3:  # other log lines in between: another stack
+            cur = {"frames": [], "python": m.re is FRAMES[0]}
+            stacks.append(cur)
+        gap = 0
+        n = int(m[2])
+        files = [f for f in frame_file(r, m[1], row) if 0 < n <= len(r.lines[f])]
+        if not files:
+            outside += 1
+        elif not cur["frames"] or cur["frames"][-1][:2] != (files[0], n):  # Node prints the failing line twice
+            inside = [s for s in r._funcs.get(files[0], []) if s.start <= n <= s.end]
+            cur["frames"].append((files[0], n, min(inside, key=lambda s: s.end - s.start) if inside else None, files[1:]))
+    seen = {}
+    for stack in stacks:
+        if stack["frames"]:
+            frames = stack["frames"] if stack["python"] else stack["frames"][::-1]  # only Python prints the caller first
+            seen.setdefault(tuple((f, n) for f, n, _, _ in frames), [frames, 0])[1] += 1
+    longer = {frame for key in seen if len(key) > 1 for frame in key}
+    return [v for key, v in seen.items() if len(key) > 1 or key[0] not in longer], outside
+
+
+def cmd_trace(r, a):
+    """A stack trace or error log, read back into the functions of this repo."""
+    text = pathlib.Path(a.log).read_text(encoding="utf-8", errors="replace") if a.log and a.log != "-" else sys.stdin.read()
+    stacks, outside = read_stacks(r, text)
+    if not stacks:
         sys.exit("No line of this repo found in that text." + (f" {outside} point outside it." if outside else ""))
-    if "Traceback (most recent call last)" not in text:  # everyone but Python prints the innermost call first
-        frames.reverse()
-    print(f"{len(frames)} frames in this repo, caller first" + (f" ({outside} outside it, not shown)" if outside else "") + ":\n")
-    for i, (f, n, s, others) in enumerate(frames, 1):
-        print(f"{i}. {s.qual if s else '(top level)'} ({f}:{n})" + (f"  or: {', '.join(others[:3])}" if others else ""))
-        print(f"     {redact(r.lines[f][n - 1].strip(), [0])[:160]}")
-    print("\nThe last one is where it was raised. The cause is often earlier: follow where its values come from with `show`.")
+    if len(stacks) > 1:
+        print(f"{len(stacks)} different stacks in this text" + (", the first 6 shown" if len(stacks) > 6 else "") + ".")
+    stacks = stacks[:6]
+    for k, (frames, times) in enumerate(stacks, 1):
+        head = f"Stack {k}: " if len(stacks) > 1 else ""
+        print(f"\n{head}{len(frames)} frames in this repo, caller first" + (f", seen {times} times" if times > 1 else "") + ":\n")
+        for i, (f, n, s, others) in enumerate(frames, 1):
+            print(f"{i}. {s.qual if s else '(top level)'} ({f}:{n})" + (f"  or: {', '.join(others[:3])}" if others else ""))
+            print(f"     {redact(r.lines[f][n - 1].strip(), [0])[:160]}")
+    if outside:
+        print(f"\n{outside} lines point outside the repo and are not shown.")
+    print("\nThe last frame is where it was raised. The cause is often earlier: follow where its values come from with `show`.")
     if not a.out:
         return
-    used, cards, edges = set(), {}, []
-    for f, n, s, _ in frames:
-        if s and s.key not in cards:
-            cards[s.key] = (slug(s.qual, used), s)
-    for (f, n, s, _), (g, _, t, _) in zip(frames, frames[1:]):
-        if not s or not t or s.key == t.key or any(e["from"] == cards[s.key][0] and e["to"] == cards[t.key][0] for e in edges):
-            continue
-        direct = [c for c in r.within(s) if c.line == n and c.level != "guess" and any(x.key == t.key for x in r.lands(c))]
-        edge = {"from": cards[s.key][0], "to": cards[t.key][0], "at": direct[0].name if direct else r.lines[f][n - 1].strip(), "line": n, "label": ""}
-        edges.append(edge if direct else {**edge, "unsure": True})
-    where_ = frames[-1]
+    used, cards, edges, raised = set(), {}, [], {}
+    for frames, _ in stacks:
+        for f, n, s, _ in frames:
+            if s and s.key not in cards:
+                cards[s.key] = (slug(s.qual, used), s)
+        if frames[-1][2]:
+            raised[frames[-1][2].key] = frames[-1][1]
+        for (f, n, s, _), (g, _, t, _) in zip(frames, frames[1:]):
+            if not s or not t or s.key == t.key or any(e["from"] == cards[s.key][0] and e["to"] == cards[t.key][0] for e in edges):
+                continue
+            direct = [c for c in r.within(s) if c.line == n and c.level != "guess" and any(x.key == t.key for x in r.lands(c))]
+            edge = {"from": cards[s.key][0], "to": cards[t.key][0], "at": direct[0].name if direct else r.lines[f][n - 1].strip(), "line": n, "label": ""}
+            edges.append(edge if direct else {**edge, "unsure": True})
     flow = {"title": "Error trace", "summary": "", "quiz": [], "edges": edges,
             "cards": [{"id": i, "symbol": f"{s.qual}@{s.start}" if len(r.find(s.qual, s.file)) > 1 else s.qual, "file": s.file, "note": "",
-                       **({"warn": f"Raised here, line {where_[1]}."} if where_[2] and s.key == where_[2].key else {})} for i, s in cards.values()]}
+                       **({"warn": f"Raised here, line {raised[s.key]}."} if s.key in raised else {})} for i, s in cards.values()]}
     save(a.out, json.dumps(flow, ensure_ascii=False, indent=1))
     print(f"{len(cards)} cards, {len(edges)} arrows -> {a.out}. Add title and notes, then build.")
 

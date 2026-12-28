@@ -603,3 +603,15 @@ def test_build_writes_markdown_with_a_diagram(tmp_path):
     cfm.cmd_build(r, args(flows=[str(tmp_path / "f.json")], out=str(tmp_path / "docs" / "m.md"), lang="en", coverage=None, name=None, editor=False))
     md = (tmp_path / "docs" / "m.md").read_text()
     assert 'n_run -->|"say \'hi\'"| n_low' in md and "```mermaid" in md and "<../a.py#L4>" in md and "Starts." in md
+
+
+def test_trace_keeps_the_stacks_of_a_log_apart(tmp_path, capsys):
+    r = repo(tmp_path, a_DOT_py="def one():\n    raise ValueError\n\ndef two():\n    raise KeyError\n\ndef run():\n    one()\n    two()\n")
+    tb = 'Traceback (most recent call last):\n  File "a.py", line {0}, in run\n    x()\n    ^^^\n  File "a.py", line {1}, in x\n    raise\nError\n'
+    log = "INFO start\n" + tb.format(8, 2) + "INFO retry\n" + tb.format(9, 5) + "INFO retry\n" + tb.format(8, 2)
+    (tmp_path / "log.txt").write_text(log)
+    cfm.cmd_trace(r, args(log=str(tmp_path / "log.txt"), out=str(tmp_path / "t.json")))
+    said = capsys.readouterr().out
+    assert "2 different stacks" in said and "seen 2 times" in said
+    flow = json.loads((tmp_path / "t.json").read_text())
+    assert sorted((e["from"], e["to"]) for e in flow["edges"]) == [("run", "one"), ("run", "two")]  # nothing from one to run
