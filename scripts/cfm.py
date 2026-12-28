@@ -193,6 +193,7 @@ class Repo:
             sys.exit(f"Not a folder: {root}")
         self.all_files = list_files(self.root)
         self.syms, self.calls, self.lines, self.imports, self.broken, self.default = [], [], {}, {}, [], {}
+        self.local_imports = collections.defaultdict(list)
         self.static, self._outer, self._by_file, self._funcs, self._text = collections.defaultdict(list), {}, {}, collections.defaultdict(list), {}
         self._types, self._elsewhere, self._holds, self._tops, self._kin = {}, {}, set(), [], {}
         for f in self.all_files:
@@ -269,6 +270,7 @@ class Repo:
             self.broken.append(f)
         self.lines[f] = src.decode("utf-8", "replace").replace("\r\n", "\n").split("\n")  # Windows checkouts
         self.imports[f] = {}
+        before = len(self.syms)
         stack = [(tree.root_node, None, None, None)]
         while stack:
             n, scope, cls, inside = stack.pop()
@@ -286,7 +288,10 @@ class Repo:
                                          end=n.end_point[0] + 1, bases=[trait], lang=lang))
                     self.syms[-1].kind = "class"
             if "import" in t or t == "use_declaration" or t == "variable_declarator" and lang in JS:
-                self._import(n, t, f, lang)
+                got = {} if inside else self.imports[f]
+                self._import(n, t, f, lang, got)
+                if inside:
+                    self.local_imports[f] += [(*inside, name, source) for name, source in got.items()]
             if lang in JS and t in ("export_statement", "assignment_expression"):
                 self._exported(n, t, f)
             for c in self._calls(n, t, lang):
@@ -299,6 +304,14 @@ class Repo:
             stack.extend((k, scope, cls, inside) for k in reversed(n.named_children))
         if mixed:
             self._template(f, code)
+        # an import written inside a function also counts for the whole file, unless the name means something else there
+        taken = {x.name for x in self.syms[before:] if x.parent is None and x.scope is None}
+        inner = collections.defaultdict(set)
+        for *_, name, source in self.local_imports.get(f, ()):
+            inner[name].add(source)
+        for name, sources in inner.items():
+            if name not in taken and len(sources) == 1:
+                self.imports[f].setdefault(name, next(iter(sources)))
 
     def _define(self, n, t, f, lang, scope, cls):
         kind, name, node, assigned, owner = None, None, n, False, None
@@ -416,8 +429,14 @@ class Repo:
                 return [s for s in self.by_name.get(v, []) if s.file == g and s.parent is None and s.kind != "var"]
         return []
 
-    def _import(self, n, t, f, lang):
-        imp, s = self.imports[f], txt(n)
+    def _imports_at(self, f, line):
+        """What each imported name means on this line: a function's own imports win inside it."""
+        near = [(a, name, source) for a, b, name, source in self.local_imports.get(f, ()) if a <= line <= b]
+        base = self.imports.get(f, {})
+        return {**base, **{name: source for _, name, source in sorted(near, key=lambda x: x[0])}} if near else base
+
+    def _import(self, n, t, f, lang, imp):
+        s = txt(n)
         if lang in JS and t == "variable_declarator":  # const x = require("./y"), const {a, b: c} = await import("./y")
             k, v = n.child_by_field_name("name"), n.child_by_field_name("value")
             m = v is not None and re.match(r"""(?:await\s+)?(?:require|import)\(\s*['"]([^'"]+)['"]\s*\)(?:\s*\.\s*([\w$]+))?\s*\)?\s*$""", txt(v).lstrip("( "))
@@ -687,6 +706,20 @@ class Repo:
             return True, None  # assigned here from something we cannot type: do not borrow a type from elsewhere
         return False, None
 
+    def _replaced(self, cls, name, at):
+        """Some instance puts its own `self.name = ...` over the method of that name."""
+        assign = rx(rf"\bself\.{re.escape(name)}\s*=(?!=)")
+        todo, seen = list(self._homes(cls, *at)), set()
+        while todo:
+            k = todo.pop()
+            if k.key in seen:
+                continue
+            seen.add(k.key)
+            if any(assign.search(t) for t in self.lines[k.file][k.start - 1:k.end]):
+                return True
+            todo += [b for x in k.bases or [] for b in self._homes(x, k.file, k.start)]
+        return False
+
     def _shadowed(self, c):
         """The bare name is a parameter or a local variable here, not the function of the same name."""
         for s in self._funcs[c.file]:
@@ -723,14 +756,19 @@ class Repo:
         if c.recv is None and (c.lang in JS or c.lang == "python"):
             ok = [s for s in ok if (s.scope is None or s.file == c.file and s.scope[0] <= c.line <= s.scope[1]) and not s.member]
             local = [s for s in ok if s.scope and s.kind == "func"]
-            if local and c.name not in self.imports.get(c.file, {}):
+            if local and c.name not in self._imports_at(c.file, c.line):
                 deep = max(s.scope[0] for s in local)
-                return self._narrow(c, [s for s in local if s.scope[0] == deep])
+                found, level = self._narrow(c, [s for s in local if s.scope[0] == deep])
+                if level == "exact" and c.lang == "python":  # `check = sep` in one branch, `def check` in the other
+                    a, b = found[0].scope
+                    if any(rx(rf"^\s*{re.escape(c.name)}\s*=(?!=)").match(t) for t in self.lines[c.file][a - 1:b]):
+                        level = "dispatch"
+                return found, level
         if c.ref and c.recv is None:
             ok = [s for s in ok if s.kind == "func"]
         if c.recv is None and not c.ref and c.lang in JS | {"python", "go"} and ok and self._shadowed(c):
             return [], "external"  # calls a parameter or local variable
-        imp, at = self.imports.get(c.file, {}), (c.file, c.line)
+        imp, at = self._imports_at(c.file, c.line), (c.file, c.line)
         one = lambda found: self._narrow(c, found)
         if c.new or c.recv is None:
             source = imp.get(c.name)
@@ -738,6 +776,10 @@ class Repo:
                 real = [s for s in self.by_name.get(source[1] or c.name, []) if s.parent is None]
                 here = self._module(c.file, source[0], real)
                 if here:
+                    inside = any(a <= c.line <= b and n == c.name for a, b, n, _ in self.local_imports.get(c.file, ()))
+                    own = [s for s in ok if s.file == c.file and s.parent is None and s.scope is None and s.kind != "var"]
+                    if own and not inside and not any(s.file == c.file for s in here):  # imported or defined, depending on a condition
+                        return one(here)[0] + one(own)[0], "dispatch"
                     return one(here)
                 if c.lang in JS and source[1] in (None, "default", c.name) and (given := self._default_of(c.file, source[0])):
                     return one(given)
@@ -777,7 +819,12 @@ class Repo:
             if c.recv in ("super", "super()", "parent", "base"):
                 up = [m for k in self._homes(c.caller.parent, *at) for b in k.bases or [] for m in self._family(b, c.name, (k.file, k.start))[0]] if c.caller else []
                 down = []
-            return self._pick(c, up, down) if up or down else ([], "external")
+            if not (up or down):
+                return [], "external"
+            found, level = self._pick(c, up, down)
+            if level == "exact" and c.lang == "python" and c.recv == "self" and self._replaced(c.caller.parent, c.name, at):
+                level = "dispatch"
+            return found, level
         if c.recv in imp:
             mod, orig = imp[c.recv]
             if (orig or c.recv) in self.classes or c.recv in self.classes:
@@ -1342,6 +1389,7 @@ def units(repo, f):
 def before(r, base, f):
     """The file as it was at `base`, indexed on its own."""
     old = Repo.__new__(Repo)
+    old.local_imports = collections.defaultdict(list)
     old.syms, old.calls, old.lines, old.imports, old.broken, old.static = [], [], {}, {}, [], collections.defaultdict(list)
     old.default = {}
     p = subprocess.run(["git", "-C", str(r.root), "show", f"{base}:./{f}"], capture_output=True)

@@ -630,3 +630,28 @@ def test_languages_without_a_parser_can_still_be_mapped_by_hand(tmp_path):
     path.write_text(json.dumps(flow))
     with pytest.raises(SystemExit, match="proof must look like"):
         cfm.load_flow(r, path)
+
+
+def test_an_import_inside_a_function_stays_inside_it(tmp_path):
+    r = repo(tmp_path, pkg__init___DOT_py="", pkg__a_DOT_py="def go():\n    pass\n", pkg__b_DOT_py="def go():\n    pass\n",
+             pkg__main_DOT_py="def one():\n    from .a import go\n    go()\n\ndef two():\n    from .b import go\n    go()\n\n"
+                              "def pager():\n    from .a import pager\n    return pager()\n\ndef echo():\n    pager()\n",
+             pkg__extra_DOT_py="")
+    (tmp_path / "pkg" / "a.py").write_text("def go():\n    pass\n\ndef pager():\n    pass\n")
+    r = cfm.Repo(tmp_path)
+    at = lambda line: next((c.level, [t.ref.split(" (")[1].split(":")[0] for t in c.targets]) for c in r.calls if c.line == line and c.file == "pkg/main.py")
+    assert at(3) == ("exact", ["pkg/a.py"]) and at(7) == ("exact", ["pkg/b.py"])
+    assert at(11) == ("exact", ["pkg/a.py"]) and at(14) == ("exact", ["pkg/main.py"])  # outside, the module's own def
+
+
+def test_what_depends_on_runtime_is_not_called_exact(tmp_path):
+    r = repo(tmp_path, pkg__init___DOT_py="", pkg__win_DOT_py="def stream():\n    pass\n",
+             pkg__main_DOT_py="import sys\nif sys.platform == 'win32':\n    from .win import stream\nelse:\n    def stream():\n        pass\n\n"
+                              "def use():\n    stream()\n\n"
+                              "class Cache:\n    def __init__(self, size=None):\n        if size:\n            self.size = size\n\n"
+                              "    def size(self, v):\n        return 1\n\n    def add(self, v):\n        return self.size(v)\n\n"
+                              "def split(sep):\n    if callable(sep):\n        check = sep\n    else:\n        def check(x):\n            return x == sep\n    return check(1)\n")
+    level = lambda caller, name: go(r, caller, name)[0]
+    assert level("use", "stream") == "dispatch" and len(go(r, "use", "stream")[1]) == 2
+    assert level("Cache.add", "size") == "dispatch"
+    assert level("split", "check") == "dispatch"
