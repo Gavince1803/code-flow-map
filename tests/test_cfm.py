@@ -1,4 +1,4 @@
-import json, pathlib, sys
+import json, pathlib, subprocess, sys
 import pytest
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent / "scripts"))
@@ -472,3 +472,76 @@ def test_code_with_placeholders_does_not_break_the_page(tmp_path):
     (tmp_path / "f.json").write_text(json.dumps({"cards": [{"id": "a", "symbol": "a"}]}))
     cfm.cmd_build(r, args(flows=[str(tmp_path / "f.json")], out=str(tmp_path / "p.html"), lang="en", coverage=None, name=None, editor=False))
     assert "/*FONTS*/ __DATA__ __LANG__" in (tmp_path / "p.html").read_text()
+
+
+def git_init(path):
+    for a in (["init", "-q", "-b", "main"], ["config", "user.email", "a@b.c"], ["config", "user.name", "a"]):
+        subprocess.run(["git", "-C", str(path), *a], check=True)
+
+
+def commit_all(path):
+    subprocess.run(["git", "-C", str(path), "add", "-A"], check=True)
+    subprocess.run(["git", "-C", str(path), "commit", "-qm", "x"], check=True)
+
+
+def test_diff_of_a_branch_leaves_out_what_the_base_did_since(tmp_path, capsys):
+    git_init(tmp_path)
+    (tmp_path / "m.py").write_text("def a():\n    return 1\n\ndef b():\n    return 1\n")
+    commit_all(tmp_path)
+    subprocess.run(["git", "-C", str(tmp_path), "checkout", "-qb", "feat"], check=True)
+    (tmp_path / "m.py").write_text("def a():\n    return 2\n\ndef b():\n    return 1\n")
+    commit_all(tmp_path)
+    subprocess.run(["git", "-C", str(tmp_path), "checkout", "-q", "main"], check=True)
+    (tmp_path / "other.py").write_text("def c():\n    return 3\n")
+    commit_all(tmp_path)
+    subprocess.run(["git", "-C", str(tmp_path), "checkout", "-q", "feat"], check=True)
+    cfm.cmd_diff(cfm.Repo(str(tmp_path)), args(base="main", coverage=None, max=12, out=None))
+    out = capsys.readouterr().out
+    assert "1 functions changed and 0 removed" in out and "REMOVED" not in out and "where this branch left main" in out
+
+
+def test_commonjs_require_and_module_exports(tmp_path):
+    r = repo(tmp_path, lib__users_DOT_js="function list() {}\nexports.save = function () {}\nmodule.exports.list = list\n",
+             lib__make_DOT_js="function build() {}\nmodule.exports = build\n",
+             app_DOT_js='const users = require("./lib/users")\nconst { save: keep } = require("./lib/users")\nconst make = require("./lib/make")\n'
+                        'function run(app) {\n  users.list()\n  keep()\n  make()\n  app.get("/", users.list)\n}\n')
+    assert go(r, "run", "list") == ("exact", ["list"])
+    assert go(r, "run", "keep") == ("external", []) or go(r, "run", "keep")[1] == ["save"]
+    assert go(r, "run", "make") == ("exact", ["build"])
+    assert [c.line for c in r.callers[r.one("list", "lib/users.js")[0].key]] == [5, 8]
+
+
+def test_a_library_from_require_is_not_a_local_function(tmp_path):
+    r = repo(tmp_path, a_DOT_js='const session = require("express-session")\nfunction run() { session() }\n')
+    assert go(r, "run", "session") == ("external", [])
+
+
+def test_impact_counts_code_outside_functions(tmp_path, capsys):
+    r = repo(tmp_path, users_DOT_js="function listUsers() {}\nmodule.exports = { listUsers }\n",
+             app_DOT_js='const { listUsers } = require("./users")\napp.get("/users", listUsers)\n')
+    cfm.cmd_impact(r, args(symbol="listUsers", file=None, depth=4, most=40))
+    out = capsys.readouterr().out
+    assert "(top level) (app.js:2)" in out and "1 found" in out
+
+
+def test_python_module_inside_a_package_does_not_shadow_the_library(tmp_path):
+    r = repo(tmp_path, pkg__json_DOT_py="def dumps(x):\n    pass\n", pkg____init___DOT_py="",
+             m_DOT_py="import json\n\ndef run():\n    json.dumps(1)\n")
+    assert go(r, "run", "dumps") == ("external", [])
+
+
+def test_vue_script_and_template(tmp_path):
+    r = repo(tmp_path, u_DOT_ts="export function money(n) {}\n",
+             C_DOT_vue='<template>\n  <button @click="save">{{ money(1) }}</button>\n</template>\n<script setup lang="ts">\nimport { money } from "./u"\nfunction save() {}\n</script>\n'
+                       '<style>\n.a { color: rgb(0,0,0) }\n</style>\n')
+    assert r.one("save")[0].start == 6 and not r.broken
+    assert sorted((c.name, c.line, c.level) for c in r.calls if c.level != "external") == [("money", 2, "exact"), ("save", 2, "exact")]
+
+
+def test_languages_without_a_parser_are_named(tmp_path, capsys):
+    r = repo(tmp_path, a_DOT_py="def f():\n    pass\n", B_DOT_kt="fun g() {}\n")
+    cfm.cmd_overview(r, None)
+    cfm.cmd_impact(r, args(symbol="f", file=None, depth=4, most=40))
+    out = capsys.readouterr().out
+    assert "NOT READ" in out and "Not read, so callers there do not show: Kotlin 1" in out
+    assert "Not read: Kotlin 1" in r.one("g")[1]

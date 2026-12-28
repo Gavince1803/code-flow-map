@@ -30,6 +30,37 @@ LANGS = {
     "ruby": (["rb"], "tree_sitter_ruby", "language"),
 }
 EXT = {e: l for l, (es, _, _) in LANGS.items() for e in es}
+MIXED = ("vue", "svelte", "astro")  # markup with a script inside: the script is read as TypeScript
+EXT.update({e: "typescript" for e in MIXED})
+UNREAD = {"kt": "Kotlin", "kts": "Kotlin", "swift": "Swift", "c": "C", "h": "C/C++ headers", "cc": "C++", "cpp": "C++", "cxx": "C++", "hpp": "C++",
+          "m": "Objective-C", "mm": "Objective-C", "dart": "Dart", "scala": "Scala", "ex": "Elixir", "exs": "Elixir", "lua": "Lua", "r": "R", "jl": "Julia",
+          "sh": "Shell", "ps1": "PowerShell", "tf": "Terraform", "clj": "Clojure", "hs": "Haskell", "erl": "Erlang", "zig": "Zig", "pl": "Perl",
+          "sol": "Solidity", "groovy": "Groovy", "ipynb": "Jupyter notebooks"}
+SCRIPT = re.compile(rb"(<script\b[^>]*>)(.*?)</script\s*>", re.S | re.I)
+FRONT = re.compile(rb"\A(\s*---\r?\n)(.*?)\n---", re.S)
+# in markup: a function named in an event attribute, or called inside an expression
+HANDLER = re.compile(r"""(?:@[\w.:-]+|v-on:[\w.:-]+|on:[\w|]+|\bon[a-zA-Z]+)\s*=\s*["{]\s*([A-Za-z_$][\w$]*)\s*["}]|(?<![\w.$#-])([A-Za-z_$][\w$]*)\(""")
+
+
+def only_script(f, src):
+    """The same file with everything but its code blanked, so line numbers stay true."""
+    spans = [m.span(2) for m in SCRIPT.finditer(src)]
+    if f.endswith(".astro") and (m := FRONT.match(src)):
+        spans.append(m.span(2))
+    out = bytearray(b if b in (10, 13) else 32 for b in src)
+    for a, b in spans:
+        out[a:b] = src[a:b]
+    return bytes(out)
+
+
+def unread(files):
+    """Code this tool cannot read, by language. Silence about it would look like "nothing calls this"."""
+    return collections.Counter(n for f in files if (n := UNREAD.get(f.rsplit(".", 1)[-1].lower())) and not SKIP & set(pathlib.PurePath(f).parts[:-1]))
+
+
+def unread_note(r):
+    n = unread(r.all_files)
+    return ", ".join(f"{k} {v}" for k, v in n.most_common(6))
 SKIP = {"node_modules", "dist", "build", "target", "vendor", ".git", ".next", ".venv", "venv", "__pycache__", "coverage", "out"}
 CLASSES = {"class_definition", "class_declaration", "abstract_class_declaration", "interface_declaration", "enum_declaration",
            "record_declaration", "annotation_type_declaration", "struct_declaration", "trait_declaration", "type_spec",
@@ -127,6 +158,9 @@ ASSIGNS = re.compile(r"^[ \t]*([A-Za-z_]\w*)[ \t]*(?::[^=\n]+)?=(?!=)|\b(?:const
 UNPACKS = re.compile(r"\b(?:const|let|var)\s*[\[{]([^=;]{0,400})=")
 
 
+REQUIRED = re.compile(r"""\b(?:const|let|var)\s+(?:\{[^}]*\}|[\w$]+)\s*=\s*(?:await\s+)?(?:require|import)\(\s*['"][^\n]*""")
+
+
 def chained(text, i):
     """`x = Spec(">1").to_range()`: what is assigned is the result of the last call, not a Spec. `i` is the opening bracket."""
     if text[i] not in "(":
@@ -155,7 +189,7 @@ class Repo:
         if not self.root.is_dir():
             sys.exit(f"Not a folder: {root}")
         self.all_files = list_files(self.root)
-        self.syms, self.calls, self.lines, self.imports, self.broken = [], [], {}, {}, []
+        self.syms, self.calls, self.lines, self.imports, self.broken, self.default = [], [], {}, {}, [], {}
         self.static, self._outer, self._by_file, self._funcs, self._text = collections.defaultdict(list), {}, {}, collections.defaultdict(list), {}
         self._types, self._elsewhere, self._holds, self._tops, self._kin = {}, {}, set(), [], {}
         for f in self.all_files:
@@ -187,6 +221,11 @@ class Repo:
             c.targets, c.level = self.resolve(c)
             for t in {t.key: t for t in self.lands(c)}.values():
                 self.callers[t.key].append(c)
+        # a value passed along that turned out to be no function is not a call: forget it
+        noise = lambda c: c.ref and c.recv is not None and not c.targets
+        self.calls = [c for c in self.calls if not noise(c)]
+        for x in self.syms:
+            x.calls = [c for c in x.calls if not noise(c)]
 
     def lands(self, c):
         """Where a call really arrives: creating an object also runs its constructor."""
@@ -207,8 +246,22 @@ class Repo:
         return self.lines[f]
 
     # ---------- reading one file
+    def _template(self, f, code):
+        """Calls made from the markup around a script: event handlers and expressions."""
+        style = False
+        for i, (line, script) in enumerate(zip(self.lines[f], code.decode("utf-8", "replace").split("\n")), 1):
+            style = (style or "<style" in line) and "</style>" not in line
+            if style or script.strip() or "<script" in line:
+                continue
+            for m in HANDLER.finditer(line):
+                c = Call(m[1] or m[2], None, i, ref=bool(m[1]))
+                c.caller, c.file, c.lang = None, f, "typescript"
+                self.calls.append(c)
+
     def _file(self, f, lang, src):
-        tree = parser(lang).parse(src)
+        mixed = f.rsplit(".", 1)[-1].lower() in MIXED
+        code = only_script(f, src) if mixed else src
+        tree = parser(lang).parse(code)
         if tree.root_node.has_error:
             self.broken.append(f)
         self.lines[f] = src.decode("utf-8", "replace").split("\n")
@@ -229,8 +282,10 @@ class Repo:
                     self.syms.append(Sym(name=cls, qual=cls, kind="impl", file=f, start=n.start_point[0] + 1,
                                          end=n.end_point[0] + 1, bases=[trait], lang=lang))
                     self.syms[-1].kind = "class"
-            if "import" in t or t == "use_declaration":
+            if "import" in t or t == "use_declaration" or t == "variable_declarator" and lang in JS:
                 self._import(n, t, f, lang)
+            if lang in JS and t in ("export_statement", "assignment_expression"):
+                self._exported(n, t, f)
             for c in self._calls(n, t, lang):
                 c.caller, c.file, c.lang = scope, f, lang
                 self.calls.append(c)
@@ -239,9 +294,11 @@ class Repo:
             if t in FUNCS or t in ARROWS or t == "lambda":
                 inside = (n.start_point[0] + 1, n.end_point[0] + 1)  # what is defined in here is only visible in here
             stack.extend((k, scope, cls, inside) for k in reversed(n.named_children))
+        if mixed:
+            self._template(f, code)
 
     def _define(self, n, t, f, lang, scope, cls):
-        kind, name, node = None, None, n
+        kind, name, node, assigned, owner = None, None, n, False, None
         if t in CLASSES and n.child_by_field_name("name"):
             kind, name = "class", txt(n.child_by_field_name("name"))
         elif t in FUNCS and n.child_by_field_name("name"):
@@ -251,12 +308,28 @@ class Repo:
             k = n.child_by_field_name("name") or n.child_by_field_name("property") or n.child_by_field_name("key")
             if v is None or k is None or k.type.endswith("pattern"):
                 return None
+            if t == "variable_declarator" and re.match(r"\(?\s*(?:await\s+)?(?:require|import)\(\s*['\"]", txt(v)):
+                return None  # an import, not something defined here
             wrapped = wraps(v)
             top = t == "variable_declarator" and n.parent.parent is not None and n.parent.parent.type in ("program", "export_statement")
             if v.type in ARROWS or (wrapped and t != "pair") or top:
                 kind, name = ("func" if v.type in ARROWS or wrapped else "var"), txt(k).strip("'\"")
                 if t == "variable_declarator":
                     node = n.parent if n.parent.parent.type != "export_statement" else n.parent.parent
+        elif t == "assignment_expression" and lang in JS:
+            left, v = n.child_by_field_name("left"), n.child_by_field_name("right")
+            if left is None or v is None or v.type not in ARROWS:
+                return None
+            m = re.fullmatch(r"((?:module\.)?exports|this|[A-Za-z_$][\w$]*(?:\.prototype)?)\.([A-Za-z_$][\w$]*)", txt(left))
+            if not m or m[1] not in ("this", "exports", "module.exports") and not m[1].endswith(".prototype") and scope is not None:
+                return None
+            if txt(left) == "module.exports":
+                if v.child_by_field_name("name") is None:
+                    return None
+                name, owner = txt(v.child_by_field_name("name")), None
+            else:
+                name, owner = m[2], None if m[1].endswith("exports") else cls if m[1] == "this" else m[1].removesuffix(".prototype")
+            kind, node, assigned = "func", n.parent if n.parent.type == "expression_statement" else n, True
         if not name:
             return None
         if t == "function_declaration" and n.parent.type == "export_statement" or t.endswith("class_declaration") and n.parent.type == "export_statement":
@@ -272,15 +345,17 @@ class Repo:
         elif lang in JS or lang == "python":
             if scope is not None and scope.kind != "class":
                 parent = scope.qual
+        if assigned:
+            parent = owner
         s = Sym(name=name, qual=f"{parent}.{name}" if parent else name, kind=kind, file=f, lang=lang, parent=parent,
                 start=node.start_point[0] + 1, end=node.end_point[0] + 1, bases=self._bases(n) if kind == "class" else [],
                 abstract=kind == "func" and "signature" in t or kind == "func" and lang in ("java", "csharp") and t == "method_declaration" and n.child_by_field_name("body") is None)
         deco = " ".join(txt(k) for k in node.named_children if k.type == "decorator") if node.type == "decorated_definition" else ""
-        s.member = lang in JS and t not in ("variable_declarator", "function_declaration", "generator_function_declaration") and kind == "func"
+        s.member = lang in JS and t not in ("variable_declarator", "function_declaration", "generator_function_declaration") and kind == "func" and not (assigned and owner is None)
         if kind == "func":
             s.prop = bool(re.search(r"@(?:[\w.]*\bproperty|[\w.]*cached_property)\b", deco)) or lang in JS and t == "method_definition" and any(k.type == "get" for k in n.children)
             s.abstract = s.abstract or bool(re.search(r"@(?:\w+\.)?overload\b", deco))
-            fn = n if n.child_by_field_name("body") else n.child_by_field_name("value")
+            fn = n if n.child_by_field_name("body") else n.child_by_field_name("value") or n.child_by_field_name("right")
             b = fn.child_by_field_name("body") if fn is not None else None
             s.body = b.start_point[0] + 1 + (lang != "python") if b is not None else None
             given = fn and (fn.child_by_field_name("parameters") or fn.child_by_field_name("parameter"))
@@ -303,9 +378,53 @@ class Repo:
                 out += [w.split(".")[-1] for w in re.findall(r"[A-Za-z_][\w.]*", flat) if w not in ("extends", "implements", "with")]
         return out
 
+    def _exported(self, n, t, f):
+        """What a file hands over as its default: a name of its own, or the file it passes through."""
+        if t == "export_statement":
+            if not any(k.type == "default" for k in n.children):
+                return
+            v = n.child_by_field_name("declaration") or n.child_by_field_name("value")
+        elif txt(n.child_by_field_name("left")) == "module.exports":
+            v = n.child_by_field_name("right")
+        else:
+            return
+        while v is not None and v.type == "assignment_expression":
+            v = v.child_by_field_name("right")
+        if v is None:
+            return
+        if v.type == "identifier":
+            self.default[f] = ("name", txt(v))
+        elif v.child_by_field_name("name") is not None:
+            self.default[f] = ("name", txt(v.child_by_field_name("name")))
+        elif m := re.match(r"""require\(\s*['"](\.[^'"]*)['"]\s*\)$""", txt(v)):
+            self.default[f] = ("from", m[1])
+
+    def _default_of(self, f, mod, hops=0):
+        """The function or class that `require(mod)` or `import x from mod` gives, seen from file `f`."""
+        if not mod.startswith(".") or hops > 3:
+            return []
+        want = os.path.normpath(os.path.join(os.path.dirname(f), mod)).replace(os.sep, "/")
+        stem = "" if want == "." else want
+        for g in [want] + [f"{stem}{e}" for e in (".js", ".ts", ".tsx", ".jsx", ".mjs", ".cjs")] + [f"{stem}{'/' if stem else ''}index{e}" for e in (".js", ".ts", ".tsx")]:
+            if g in self.default:
+                kind, v = self.default[g]
+                if kind == "from":
+                    return self._default_of(g, v, hops + 1)
+                return [s for s in self.by_name.get(v, []) if s.file == g and s.parent is None and s.kind != "var"]
+        return []
+
     def _import(self, n, t, f, lang):
         imp, s = self.imports[f], txt(n)
-        if lang in JS and t == "import_statement":
+        if lang in JS and t == "variable_declarator":  # const x = require("./y"), const {a, b: c} = await import("./y")
+            k, v = n.child_by_field_name("name"), n.child_by_field_name("value")
+            m = v is not None and re.match(r"""(?:await\s+)?(?:require|import)\(\s*['"]([^'"]+)['"]\s*\)(?:\s*\.\s*([\w$]+))?\s*\)?\s*$""", txt(v).lstrip("( "))
+            if m and k is not None:
+                if k.type == "identifier":
+                    imp[txt(k)] = (m[1], m[2])
+                elif k.type == "object_pattern":
+                    for part in re.finditer(r"([\w$]+)(?:\s*:\s*([\w$]+))?", txt(k)):
+                        imp[part[2] or part[1]] = (m[1], part[1])
+        elif lang in JS and t == "import_statement":
             m = re.search(r"""['"]([^'"]+)['"]\s*;?\s*$""", s)
             if m:
                 for part in re.findall(r"[\w$]+(?:\s+as\s+[\w$]+)?", re.sub(r"\bfrom\b.*$|^import(\s+type)?|\btype\b", " ", s, flags=re.S)):
@@ -369,11 +488,13 @@ class Repo:
             add(n.named_children[-1], n.named_children[0], ref=True)
         elif t in ("jsx_self_closing_element", "jsx_opening_element") and fn("name") and txt(fn("name"))[:1].isupper():
             add(fn("name"))
-        elif t in HANDS and lang in JS | {"python", "go"}:
+        elif t in HANDS and lang in JS | {"python", "go"} and not (t == "assignment_expression" and re.match(r"(module\.)?exports\b", txt(fn("left")))):  # exporting is not using
             named = fn("name") or fn("left") or fn("key")
             for k in n.named_children:
                 if k.type == "identifier" and k != named:
                     add(k, ref=True)
+                elif k.type in ("member_expression", "attribute") and k != named:
+                    add(k.child_by_field_name("property") or k.child_by_field_name("attribute"), k.child_by_field_name("object"), ref=True)
         elif t in ("attribute", "member_expression") and lang in JS | {"python"}:
             up = n.parent
             if not (up.type in ("call", "call_expression") and up.child_by_field_name("function") == n) and up.child_by_field_name("left") != n:
@@ -508,7 +629,13 @@ class Repo:
             tail = re.sub(r"^[@~]/", "", mod)
             tail = tail.replace(".", "/") if f.endswith((".py", ".java")) else tail
             local = mod[:1] in "@~" or f.endswith((".py", ".java", ".go"))
-            hit = lambda s: local and any(("/" + x).endswith("/" + tail) for x in (re.sub(r"\.\w+$", "", s.file), re.sub(r"/(index|__init__)\.\w+$", "", s.file), os.path.dirname(s.file)))
+            def hit(s):
+                for x in (re.sub(r"\.\w+$", "", s.file), re.sub(r"/(index|__init__)\.\w+$", "", s.file), os.path.dirname(s.file)):
+                    if local and ("/" + x).endswith("/" + tail):
+                        above = x[:-len(tail)].rstrip("/")
+                        if not (f.endswith(".py") and above and f"{above}/__init__.py" in self.lines):  # `json` is not `flask/json`
+                            return True
+                return False
         return [s for s in cands if hit(s)]
 
     def _type_of(self, c):
@@ -564,7 +691,7 @@ class Repo:
                 if c.name in (s.params or ()):
                     return True
                 if s.key not in self._text:  # every name this function assigns, read once
-                    text = "\n".join(self.lines[s.file][s.start:s.end])
+                    text = REQUIRED.sub("", "\n".join(self.lines[s.file][s.start:s.end]))  # a local require is an import
                     names = {x for m in ASSIGNS.findall(text) for x in m if x}
                     for m in UNPACKS.findall(text):
                         names |= set(re.findall(r"[A-Za-z_$][\w$]*", m))
@@ -582,7 +709,11 @@ class Repo:
             return (found, level) if found else ([], "external")
         if c.ref and c.recv is None and c.name in self.by_name and self._shadowed(c):
             return [], "external"
-        return self._resolve(c)
+        found, level = self._resolve(c)
+        if c.ref and c.recv is not None and c.lang in JS | {"python"}:  # `user.name` passed along is rarely a function
+            found = [s for s in found if s.kind == "func" and not s.prop]
+            return (found, level) if found and level != "guess" else ([], "external")
+        return found, level
 
     def _resolve(self, c):
         ok = [s for s in self.by_name.get(c.name, []) if (s.lang in JS) == (c.lang in JS) and (s.lang == c.lang or s.lang in JS)]
@@ -594,7 +725,7 @@ class Repo:
                 return self._narrow(c, [s for s in local if s.scope[0] == deep])
         if c.ref and c.recv is None:
             ok = [s for s in ok if s.kind == "func"]
-        if c.recv is None and not c.new and not c.ref and c.lang in JS | {"python", "go"} and ok and self._shadowed(c):
+        if c.recv is None and not c.ref and c.lang in JS | {"python", "go"} and ok and self._shadowed(c):
             return [], "external"  # calls a parameter or local variable
         imp, at = self.imports.get(c.file, {}), (c.file, c.line)
         one = lambda found: self._narrow(c, found)
@@ -605,6 +736,8 @@ class Repo:
                 here = self._module(c.file, source[0], real)
                 if here:
                     return one(here)
+                if c.lang in JS and source[1] in (None, "default", c.name) and (given := self._default_of(c.file, source[0])):
+                    return one(given)
                 if c.lang == "java" and (m := [x for k in self.static[c.file, c.name] for x in self._family(k, c.name, at)[0]]):
                     return one(m)
                 chain = [s for s in real if s.lang in JS] if source[0][:1] in ".@~" else []
@@ -691,7 +824,8 @@ class Repo:
         if len(got) == 1:
             return got[0], None
         if not got:
-            return None, f"'{spec}' not found" + (f" in {file}" if file else "")
+            note = unread_note(self)
+            return None, f"'{spec}' not found" + (f" in {file}" if file else "") + (f". Not read: {note}" if note else "")
         real = [s for s in got if not s.abstract]
         if len(real) == 1:
             return real[0], None
@@ -728,9 +862,11 @@ def where(c):
 def cmd_overview(r, a):
     langs = collections.Counter(EXT[f.rsplit('.', 1)[-1].lower()] for f in r.imports)
     lv = collections.Counter(c.level for c in r.calls)
-    own = sum(v for k, v in lv.items() if k != "external") or 1
+    own = sum(v for k, v in lv.items() if k != "external")
     print(f"{len(r.imports)} source files, {len(r.syms)} symbols. " + ", ".join(f"{k} {v}" for k, v in langs.most_common()))
-    print(f"Calls inside the repo: {own}. " + ", ".join(f"{k} {lv[k]} ({100 * lv[k] // own}%)" for k in ("exact", "dispatch", "guess")))
+    print(f"Calls inside the repo: {own}. " + ", ".join(f"{k} {lv[k]} ({100 * lv[k] // max(own, 1)}%)" for k in ("exact", "dispatch", "guess")))
+    if note := unread_note(r):
+        print(f"NOT READ, there is no parser for these: {note}. show, impact and diff do not see them: read them yourself, make cards with file and ranges, back arrows with proof.")
     if r.broken:
         print(f"Files with syntax the parser did not fully read: {len(r.broken)}, e.g. {', '.join(r.broken[:3])}")
     print("\nFolders:")
@@ -929,15 +1065,21 @@ def ran(cov, s, only=None):
     return (sum(lines[n] > 0 for n in body), len(body)) if body else None
 
 
-def upstream(r, start, depth, guess=False):
+def upstream(r, start, depth, guess=False, top=False):
+    """Who reaches `start`. With `top`, also code outside any function: routes, scripts, module setup."""
     seen, layer, out = {start.key}, [start.key], []
     for d in range(1, depth + 1):
         nxt = []
         for k in layer:
             for c in r.callers.get(k, []):
-                if (guess or c.level != "guess") and c.caller and c.caller.key not in seen:
+                if not guess and c.level == "guess":
+                    continue
+                if c.caller and c.caller.key not in seen:
                     seen.add(c.caller.key)
                     nxt.append(c.caller.key)
+                    out.append((d, c))
+                elif top and not c.caller and c.file not in seen:
+                    seen.add(c.file)
                     out.append((d, c))
         layer = nxt
     return out
@@ -947,7 +1089,7 @@ def cmd_impact(r, a):
     s, err = r.one(a.symbol, a.file)
     if err:
         sys.exit(err)
-    rows = upstream(r, s, a.depth)
+    rows = upstream(r, s, a.depth, top=True)
     print(f"If you change {s.ref}, these can notice it (up to {a.depth} jumps):")
     for d, c in rows[:a.most]:
         print(f"  {'  ' * (d - 1)}{d}. {by(r, c)}{'  [test]' if TESTS.search(c.file) else ''}{'  [dispatch]' if c.level == 'dispatch' else ''}")
@@ -955,6 +1097,8 @@ def cmd_impact(r, a):
         print(f"  ... {len(rows) - a.most} more, the farthest ones. See them with --most")
     g = [c for c in r.callers.get(s.key, []) if c.level == "guess"]
     print(f"{len(rows)} found. {len(g)} more calls share only the name and need a look." if g else f"{len(rows)} found.")
+    if note := unread_note(r):
+        print(f"Not read, so callers there do not show: {note}")
 
 
 def cmd_path(r, a):
@@ -1047,6 +1191,7 @@ def before(r, base, f):
     """The file as it was at `base`, indexed on its own."""
     old = Repo.__new__(Repo)
     old.syms, old.calls, old.lines, old.imports, old.broken, old.static = [], [], {}, {}, [], collections.defaultdict(list)
+    old.default = {}
     p = subprocess.run(["git", "-C", str(r.root), "show", f"{base}:./{f}"], capture_output=True)
     if p.returncode or len(p.stdout) > 800_000:
         return None
@@ -1114,8 +1259,12 @@ def cmd_diff(r, a):
     """What a change touches: changed and removed functions, who calls them, which tests reach them."""
     if a.base.startswith("-"):
         sys.exit("The base must be a branch, tag or commit")
-    git(r, "rev-parse", "--verify", "--quiet", a.base + "^{commit}")
-    lines, hit, removed, outside = changes(r, a.base)
+    tip = git(r, "rev-parse", "--verify", "--quiet", a.base + "^{commit}").strip()
+    fork = subprocess.run(["git", "-C", str(r.root), "merge-base", tip, "HEAD"], capture_output=True, text=True).stdout.strip()
+    base = fork or a.base
+    if fork and fork != tip:
+        print(f"Compared with {fork[:9]}, where this branch left {a.base}. What {a.base} changed since then is not counted.")
+    lines, hit, removed, outside = changes(r, base)
     code = [(s, n) for s, n in hit.values() if not TESTS.search(s.file)]
     removed = [s for s in removed if not TESTS.search(s.file)]
     print(f"{len(lines)} files changed against {a.base}. {len(code)} functions changed and {len(removed)} removed or renamed, outside tests.\n")
@@ -1132,10 +1281,10 @@ def cmd_diff(r, a):
             print(f"    {x}")
     ranked = []
     for s, n in code:
-        up = upstream(r, s, 6)
+        up = upstream(r, s, 6, top=True)
         tests = tests_of(r, s)
-        users = [c for c in r.callers.get(s.key, []) if c.level != "guess" and not TESTS.search(c.file) and c.caller and c.caller.key != s.key]
-        ranked.append((len({c.caller.key for _, c in up if not TESTS.search(c.file)}), s, n, users, tests))
+        users = [c for c in r.callers.get(s.key, []) if c.level != "guess" and not TESTS.search(c.file) and not (c.caller and c.caller.key == s.key)]
+        ranked.append((len({c.caller.key if c.caller else c.file for _, c in up if not TESTS.search(c.file)}), s, n, users, tests))
     ranked.sort(key=lambda x: -x[0])
     cov, blind, unseen = read_coverage(r, a.coverage) if getattr(a, "coverage", None) else None, 0, 0
     for reach, s, n, users, tests in ranked:
@@ -1177,7 +1326,8 @@ def cmd_diff(r, a):
     pick, callers = [x[1] for x in top], {}
     for x in top:
         for c in x[3]:
-            callers.setdefault(c.caller.key, c.caller)
+            if c.caller:
+                callers.setdefault(c.caller.key, c.caller)
     room = max(3, a.max - len(pick))
     chosen = {s.key: s for s in [c for c in callers.values() if c.key not in hit][:room] + pick}
     edges = {}
