@@ -1542,7 +1542,7 @@ def shape(flow):
         if not all(isinstance(e.get(k, ""), str) for k in ("from", "to", "at", "label")):
             return f"{tag}: from, to, at and label must be text"
         proof = e.get("proof", [])
-        if not (isinstance(proof, list) and all(isinstance(x, dict) and isinstance(x.get("file", ""), str) and isinstance(x.get("text", ""), str) for x in proof)):
+        if not (isinstance(proof, list) and all(isinstance(x, dict) and isinstance(x.get("file", ""), str) and isinstance(x.get("text"), str) and x["text"].strip() for x in proof)):
             return f"{tag}: proof must look like [{{\"file\": ..., \"text\": ...}}]"
 
 
@@ -1819,10 +1819,11 @@ def markdown(data, out):
         md += [f'  {node(c["id"])}["{i}. {safe(names[c["id"]])}"]' for i, c in enumerate(flow["cards"], 1)]
         for e in flow["edges"]:
             checked = e.get("trust") in ("exact", "via")
-            label = flat(e.get("label", "")) + ("" if checked else say(" (sin comprobar)", " (not verified)"))
+            how = "" if checked else say("según una cita", "backed by a quote") if e.get("trust") == "proof" else say("sin comprobar", "not verified")
+            label = flat(e.get("label", "")) + (f" ({how})" if how else "")
             md.append(f'  {node(e["from"])} {"-->" if checked else "-.->"}' + (f'|"{safe(label)}"|' if label.strip() else "") + f' {node(e["to"])}')
-        md += ["```", "", say("Línea continua: llamada comprobada en el código. Punteada: no se pudo comprobar.",
-                              "Solid line: a call checked in the code. Dotted: it could not be checked."), ""]
+        md += ["```", "", say("Línea continua: llamada comprobada en el código. Punteada: no hay una llamada directa; la etiqueta dice si la apoya una cita.",
+                              "Solid line: a call checked in the code. Dotted: not a direct call; the label says whether a quote backs it."), ""]
         for i, c in enumerate(flow["cards"], 1):
             rows = c.get("code", [])
             first = rows[0][0] if rows else 1

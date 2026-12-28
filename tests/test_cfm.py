@@ -602,7 +602,7 @@ def test_build_writes_markdown_with_a_diagram(tmp_path):
                                                  "edges": [{"from": "run", "to": "low", "at": "low()", "label": 'say "hi"'}]}))
     cfm.cmd_build(r, args(flows=[str(tmp_path / "f.json")], out=str(tmp_path / "docs" / "m.md"), lang="en", coverage=None, name=None, editor=False))
     md = (tmp_path / "docs" / "m.md").read_text()
-    assert 'n_run -->|"say \'hi\'"| n_low' in md and "```mermaid" in md and "<../a.py#L4>" in md and "Starts." in md
+    assert 'n_run -->|"say \'hi\'"| n_low' in md and "Solid line" in md and "```mermaid" in md and "<../a.py#L4>" in md and "Starts." in md
 
 
 def test_trace_keeps_the_stacks_of_a_log_apart(tmp_path, capsys):
@@ -615,3 +615,17 @@ def test_trace_keeps_the_stacks_of_a_log_apart(tmp_path, capsys):
     assert "2 different stacks" in said and "seen 2 times" in said
     flow = json.loads((tmp_path / "t.json").read_text())
     assert sorted((e["from"], e["to"]) for e in flow["edges"]) == [("run", "one"), ("run", "two")]  # nothing from one to run
+
+
+def test_languages_without_a_parser_can_still_be_mapped_by_hand(tmp_path):
+    r = repo(tmp_path, A_DOT_kt="class Checkout(val repo: Repo) {\n  fun pay() {\n    repo.save()\n  }\n}\n", B_DOT_kt="class Repo {\n  fun save() {}\n}\n")
+    flow = {"title": "T", "cards": [{"id": "pay", "name": "Checkout.pay", "file": "A.kt", "ranges": [[2, 4]]},
+                                    {"id": "save", "name": "Repo.save", "file": "B.kt", "ranges": [[2, 2]]}],
+            "edges": [{"from": "pay", "to": "save", "at": "repo.save()", "proof": [{"file": "A.kt", "text": "val repo: Repo"}]}]}
+    path = tmp_path / "f.json"
+    path.write_text(json.dumps(flow))
+    built, errors, _ = cfm.load_flow(r, path)
+    assert not errors and built["edges"][0]["trust"] == "proof"
+    del flow["edges"][0]["proof"][0]["text"]
+    path.write_text(json.dumps(flow))
+    assert "proof must look like" in cfm.load_flow(r, path)[1][0]
