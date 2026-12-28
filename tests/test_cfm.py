@@ -678,3 +678,10 @@ def test_a_type_import_does_not_bind_a_call_and_a_folder_import_skips_its_tests(
 def test_a_destructured_local_is_not_the_function_of_the_same_name(tmp_path):
     r = repo(tmp_path, src__a_DOT_js="export function produce() {}\nit('x', () => {\n  const { produce } = make()\n  produce()\n})\nexport function run() {\n  produce()\n}\n")
     assert [c.level for c in sorted(r.calls, key=lambda c: c.line) if c.name == "produce"] == ["external", "exact"]
+
+
+def test_a_minified_bundle_is_left_out(tmp_path, capsys):
+    r = repo(tmp_path, src__a_DOT_js="export function run() {}\n", public__app_DOT_js="function a(){};" * 600 + "\n")
+    assert [s.name for s in r.syms] == ["run"]
+    cfm.cmd_overview(r, args())
+    assert "minified" in capsys.readouterr().out

@@ -199,7 +199,7 @@ class Repo:
             sys.exit(f"Not a folder: {root}")
         self.all_files = list_files(self.root)
         self.syms, self.calls, self.lines, self.imports, self.broken, self.default = [], [], {}, {}, [], {}
-        self.local_imports = collections.defaultdict(list)
+        self.local_imports, self.minified = collections.defaultdict(list), []
         self.type_only, self.unpacked = collections.defaultdict(set), collections.defaultdict(list)
         self.static, self._outer, self._by_file, self._funcs, self._text = collections.defaultdict(list), {}, {}, collections.defaultdict(list), {}
         self._types, self._elsewhere, self._holds, self._tops, self._kin = {}, {}, set(), [], {}
@@ -208,7 +208,11 @@ class Repo:
             p = self.root / f
             if not lang or not p.is_file() or p.is_symlink() or p.stat().st_size > 800_000:
                 continue
-            self._file(f, lang, p.read_bytes())
+            src = p.read_bytes()
+            if lang in JS and len(src) > 5000 and len(src) > 200 * (src.count(b"\n") + 1):  # a committed bundle, not code anyone reads
+                self.minified.append(f)
+                continue
+            self._file(f, lang, src)
         mod = self.root / "go.mod"
         m = re.search(r"^module\s+(\S+)", mod.read_text(encoding="utf-8", errors="replace"), re.M) if mod.is_file() else None
         self._module_name = m.group(1) if m else ""
@@ -993,6 +997,8 @@ def cmd_overview(r, a):
     print(f"Calls inside the repo: {own}. " + ", ".join(f"{k} {lv[k]} ({100 * lv[k] // max(own, 1)}%)" for k in ("exact", "dispatch", "guess")))
     if note := unread_note(r):
         print(f"NOT READ, there is no parser for these: {note}. show, impact and diff do not see them: read them yourself, make cards with file and ranges, back arrows with proof.")
+    if r.minified:
+        print(f"Left out as minified bundles: {len(r.minified)}, e.g. {', '.join(r.minified[:2])}")
     if r.broken:
         print(f"Files with syntax the parser did not fully read: {len(r.broken)}, e.g. {', '.join(r.broken[:3])}")
     print("\nFolders:")
