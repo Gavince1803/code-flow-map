@@ -11,6 +11,7 @@ CFM = pathlib.Path(__file__).resolve().parent.parent / "scripts" / "cfm.py"
 
 
 def main():
+    sys.stdout.reconfigure(encoding="utf-8")  # this script's own printing, not the tool's
     root = pathlib.Path(tempfile.mkdtemp()) / "mi proyecto ñ"
     (root / "app").mkdir(parents=True)
     (root / "app" / "__init__.py").write_bytes(b"")

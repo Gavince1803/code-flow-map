@@ -74,7 +74,9 @@ def test_a_big_map_opens_on_the_first_card(tmp_path):
         page = browser.new_page(viewport={"width": 1440, "height": 900})
         page.goto((tmp_path / "map.html").as_uri())
         assert page.locator("article.now").get_attribute("data-id") == "step0"
+        page.wait_for_timeout(600)  # it zooms in on the first card with a short animation
         near = page.locator("article").first.bounding_box()["width"]
+        assert near > 400, near  # readable: a 600px card at 0.72 or more
         page.click("#fit")  # the whole map is one click away
         page.wait_for_timeout(600)
         assert page.locator("article").first.bounding_box()["width"] < near
