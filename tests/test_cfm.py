@@ -628,4 +628,5 @@ def test_languages_without_a_parser_can_still_be_mapped_by_hand(tmp_path):
     assert not errors and built["edges"][0]["trust"] == "proof"
     del flow["edges"][0]["proof"][0]["text"]
     path.write_text(json.dumps(flow))
-    assert "proof must look like" in cfm.load_flow(r, path)[1][0]
+    with pytest.raises(SystemExit, match="proof must look like"):
+        cfm.load_flow(r, path)
