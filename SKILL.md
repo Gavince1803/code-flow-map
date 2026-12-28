@@ -1,7 +1,7 @@
 ---
 name: code-flow-map
-description: Ayuda a entender una codebase. Traza un flujo real y lo dibuja como lienzo interactivo de tarjetas de código (función, clase, método) unidas por flechas comprobadas, con recorrido, impacto y examen. Usar cuando el usuario pida entender un repo, seguir una funcionalidad de punta a punta, revisar un PR o un diff, ver qué llama o afecta a qué, saber qué se rompe o qué tests cubren un cambio, comprobar si entiende su propio código, o hacer un mapa de código.
-argument-hint: "[nada para una visita guiada, un flujo, siguiente, todos, diff RAMA, impact SÍMBOLO]"
+description: Ayuda a entender una codebase. Traza un flujo real y lo dibuja como lienzo interactivo de tarjetas de código (función, clase, método) unidas por flechas comprobadas, con recorrido, impacto y examen. Usar cuando el usuario pida entender un repo, seguir una funcionalidad de punta a punta, revisar un PR o un diff, ver qué llama o afecta a qué, saber qué se rompe o qué tests cubren un cambio, comprobar si entiende su propio código, depurar a partir de un error o stack trace, documentar un flujo, o hacer un mapa de código.
+argument-hint: "[nada para una visita guiada, un flujo, un error pegado, siguiente, todos, diff RAMA, impact SÍMBOLO]"
 ---
 
 # Code flow map
@@ -17,12 +17,13 @@ Objetivo: que la persona pueda explicar cada flujo sin mirar. El repo entero se 
 | `todos` | `build` con todos los JSON de `.code-flow-map/` en una sola página |
 | una pregunta o un flujo ("qué pasa al subir un CV") | los pasos para un mapa |
 | `diff [RAMA]` | revisar el cambio |
+| un error o stack trace pegado | guárdalo tal cual en un fichero y `trace`; ver «Tiene un error» abajo |
 | `impact SÍMBOLO`, `path A B`, `show SÍMBOLO` | ejecutar el comando y responder en el chat |
 | `explica X (ARCHIVO:LÍNEA)` | `show` de esa función y explicarla en el chat, corto y con el código delante. Si era un término, ofrece añadirlo a `terms` |
 | `check` | `check` sobre los mapas de `.code-flow-map/` |
 
 El repo es la carpeta de trabajo actual, salvo que la persona diga otra. Responde en su idioma y construye el mapa con ese `--lang` (`es` o `en`).
-Guarda el JSON y el HTML en `.code-flow-map/` dentro del repo, con un nombre por flujo. Si git no ignora esa carpeta, dilo y deja que la persona decida; no edites su `.gitignore` sin preguntar. Al terminar, abre la página (`open` en macOS, `xdg-open` en Linux) o da la ruta.
+Guarda el JSON y el HTML en `.code-flow-map/` dentro del repo, con un nombre por flujo. Si git no ignora esa carpeta, dilo y deja que la persona decida; no edites su `.gitignore` sin preguntar. Al terminar, abre la página (`open` en macOS, `xdg-open` en Linux, `start` en Windows) o da la ruta.
 
 ## Visita guiada
 
@@ -41,7 +42,9 @@ Si el repo es muy pequeño (un solo flujo), di qué hace y ve directo al mapa.
 
 ## Motor
 
-`scripts/cfm.py`, **en la carpeta de este SKILL.md**, no en la del repo: usa su ruta absoluta (normalmente `~/.claude/skills/code-flow-map/scripts/cfm.py`). Ejecútalo con `uv run RUTA/cfm.py …` (instala solo lo que necesita). Sin uv: `pip install tree-sitter tree-sitter-python tree-sitter-java tree-sitter-javascript tree-sitter-typescript tree-sitter-go tree-sitter-rust tree-sitter-c-sharp tree-sitter-php tree-sitter-ruby` y `python3 scripts/cfm.py …`. Lee Python, Java, JavaScript, TypeScript, Go, Rust, C#, PHP y Ruby. Todos los comandos aceptan `--root <repo>`.
+`scripts/cfm.py`, **en la carpeta de este SKILL.md**, no en la del repo: usa su ruta absoluta (normalmente `~/.claude/skills/code-flow-map/scripts/cfm.py`). Ejecútalo con `uv run RUTA/cfm.py …` (instala solo lo que necesita). Sin uv: `pip install tree-sitter tree-sitter-python tree-sitter-java tree-sitter-javascript tree-sitter-typescript tree-sitter-go tree-sitter-rust tree-sitter-c-sharp tree-sitter-php tree-sitter-ruby` y `python3 scripts/cfm.py …`. Lee Python, Java, JavaScript, TypeScript, Go, Rust, C#, PHP, Ruby y los scripts de Vue, Svelte y Astro. Todos los comandos aceptan `--root <repo>`.
+
+Si `overview` dice **NOT READ** (Kotlin, Swift, C…), `show`, `impact` y `diff` no ven esos archivos: léelos tú, haz las tarjetas con `file`, `ranges` y `name`, apoya cada flecha en `proof` y di en el mapa que esa parte la has trazado a mano.
 
 | Comando | Para qué |
 |---|---|
@@ -50,9 +53,10 @@ Si el repo es muy pequeño (un solo flujo), di qué hace y ve directo al mapa.
 | `impact SÍMBOLO` | todo lo que llega hasta él |
 | `path A B` | camino de llamadas más corto entre dos símbolos |
 | `diff [RAMA]` | qué funciones cambia, borra o renombra, qué cambia fuera de ellas, quién las usa y qué tests llegan (con `--coverage`, qué líneas ejecutan). Con `--out` crea el mapa |
+| `trace [FICHERO]` | de un stack trace o log a las funciones del repo por las que pasó, de quien llama a donde revienta. Con `--out` crea el mapa |
 | `stamp flow.json` | anota para qué código se escribió cada nota |
 | `check flow.json` | comprueba un mapa contra el código actual; falla si cambió el código de una nota anotada |
-| `build flow.json --out mapa.html --lang es` | comprueba y genera la página. Varios JSON = varios flujos en una página |
+| `build flow.json --out mapa.html --lang es` | comprueba y genera la página. Varios JSON = varios flujos en una página. Con `--out algo.md` escribe Markdown con diagrama Mermaid |
 
 Símbolo: `Clase.metodo`, `archivo.ts:funcion` o `Clase.metodo@LÍNEA` si hay sobrecargas.
 Certeza: `exact` (un solo destino), `dispatch` (varias implementaciones), `guess` (solo coincide el nombre: no lo des por bueno).
@@ -72,8 +76,9 @@ Certeza: `exact` (un solo destino), `dispatch` (varias implementaciones), `guess
 | Tiene código propio que no entiende (hecho con IA o hace tiempo) | lo mismo, pero **examen antes que notas**; insiste en lo que falle | mapa y examen de 5 preguntas sobre decisiones y fallos |
 | Revisa un PR o su propio diff | `diff main --out flow.json`; lee cada función cambiada y busca sus usos por nombre (`getattr`, registros, reflexión, configuración; las líneas `!` de `diff` son pistas, no la lista completa) | mapa del cambio; `warn` en lo que quede sin test o rompa a quien la usa |
 | Va a cambiar o borrar algo | `impact SÍMBOLO`, mirar también los `guess` | respuesta en el chat: quién lo nota y qué tests hay. Mapa solo si lo pide |
-| Busca un fallo | `path` desde la entrada hasta donde falla, y leer cada salto | respuesta en el chat; mapa si hay más de 4 saltos |
-| Documenta para otros | un JSON por flujo, `build` con todos, `check` en CI | página con varios flujos |
+| Tiene un error | `trace`, y `show` desde donde revienta hacia arriba: la causa suele estar en quién dio el valor, no en la línea del error. Si no hay traza, `path` desde la entrada | en el chat: causa con `archivo:línea`, qué está comprobado y qué supones. Mapa solo si ayuda |
+| Documenta para otros | un JSON por flujo, `build` con todos (`.html`, o `.md` para una wiki o un PR), `check` en CI | página o documento con varios flujos |
+| Quiere entrar en una tarjeta de un mapa hecho | otro flujo que empiece en esa función; no engordes el mapa por encima de 16 | mapa nuevo, o `build` con los dos |
 
 Si una respuesta corta basta, no hagas un mapa. Para saltar a una definición, el editor es mejor.
 
