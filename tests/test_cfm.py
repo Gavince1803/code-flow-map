@@ -420,3 +420,14 @@ def test_overview_counts_a_class_and_its_constructor_once(tmp_path, capsys):
     cfm.cmd_overview(r, None)
     used = capsys.readouterr().out.split("Most used:")[1]
     assert used.count("E (E.java)") == 1 and "E.E" not in used
+
+
+def test_overview_leaves_out_tests_and_generated_files(tmp_path, capsys):
+    r = repo(tmp_path, a_DOT_py="from tests.fake import helper\n\ndef go():\n    helper()\n", tests__fake_DOT_py="def helper():\n    pass\n",
+             setup_DOT_cfg="[options.entry_points]\n")
+    (tmp_path / "x.egg-info").mkdir()
+    (tmp_path / "x.egg-info" / "entry_points.txt").write_text("[console_scripts]\n")
+    cfm.cmd_overview(cfm.Repo(str(tmp_path)), None)
+    out = capsys.readouterr().out
+    assert "helper" not in out.split("Most used:")[1]
+    assert "setup.cfg" in out and "egg-info" not in out

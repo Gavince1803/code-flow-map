@@ -751,10 +751,12 @@ def cmd_overview(r, a):
         head, _, last = q.rpartition(".")  # a class and its constructor are one entry
         if head and (last in CTORS or head.rpartition(".")[2] == last):
             q = head
+        if TESTS.search(f):
+            continue
         used[f, q] |= {(c.file, c.line) for c in cs if c.level != "guess" and not TESTS.search(c.file)}
     for n, (f, q) in sorted(((len(v), k) for k, v in used.items()), reverse=True)[:15]:
         print(f"  {n:5} {q} ({brief(r, f)})")
-    dyn = [f for f in r.all_files if re.search(r"META-INF/services/|spring\.factories|entry_points|plugin\.(json|ya?ml)$|urls\.py$|routes?\.(rb|php|ya?ml)$", f)]
+    dyn = [f for f in r.all_files if ".egg-info/" not in f and not TESTS.search(f) and re.search(r"(^|/)(setup\.(py|cfg)|pyproject\.toml)$|META-INF/services/|spring\.factories|entry_points|plugin\.(json|ya?ml)$|urls\.py$|routes?\.(rb|php|ya?ml)$", f)]
     if dyn:
         print("\nFiles that wire code by configuration (read them, no call shows these links):")
         print("\n".join("  " + f for f in dyn[:20]))

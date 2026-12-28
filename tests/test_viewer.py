@@ -59,3 +59,23 @@ def test_walk_and_quiz(page_file, width, height):
         assert page.locator("[data-again]").count() == 1
         assert not errors, errors
         browser.close()
+
+
+def test_a_big_map_opens_on_the_first_card(tmp_path):
+    names = [f"step{i}" for i in range(14)]
+    (tmp_path / "chain.py").write_text("".join(f"def {n}():\n    return {m}()\n\n\n" for n, m in zip(names, names[1:])) + "def step13():\n    return 1\n")
+    flow = {"title": "Chain", "summary": "s", "cards": [{"id": n, "symbol": n, "file": "chain.py"} for n in names],
+            "edges": [{"from": n, "to": m, "at": m + "(", "label": "next"} for n, m in zip(names, names[1:])]}
+    (tmp_path / "flow.json").write_text(json.dumps(flow))
+    subprocess.run([sys.executable, str(CFM), "build", str(tmp_path / "flow.json"), "--root", str(tmp_path), "--out", str(tmp_path / "map.html")], check=True)
+    with sync.sync_playwright() as p:
+        exe = os.environ.get("CFM_BROWSER")
+        browser = p.chromium.launch(executable_path=exe, args=["--no-sandbox"] if exe else [])
+        page = browser.new_page(viewport={"width": 1440, "height": 900})
+        page.goto((tmp_path / "map.html").as_uri())
+        assert page.locator("article.now").get_attribute("data-id") == "step0"
+        near = page.locator("article").first.bounding_box()["width"]
+        page.click("#fit")  # the whole map is one click away
+        page.wait_for_timeout(600)
+        assert page.locator("article").first.bounding_box()["width"] < near
+        browser.close()
