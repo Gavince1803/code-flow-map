@@ -706,3 +706,13 @@ def test_tables_are_grouped_in_the_diagram_and_run_directly_scripts_are_listed(t
     assert not cfm.names_it(r, {"file": "main.py", "line": 1, "text": "a table"}, {"name": "tabla table", "file": "db/schema.sql"})
     cfm.cmd_overview(r, args())
     assert "main.py:4 (run directly)" in capsys.readouterr().out
+
+
+def test_docstrings_are_folded_but_the_code_under_them_is_not():
+    rows = ["def f(a):", '    """Summary.', "", "    Long story.", "    More.", '    """', "    return g(a)"]
+    card = {"code": [[i + 1, t] for i, t in enumerate(rows)]}
+    cfm.fold(card, {7})
+    assert [len(r) == 3 for r in card["code"]] == [False, False, True, True, True, True, False]
+    sql = {"code": [[1, "def f(db):"], [2, "    db.run("], [3, '        """select *'], [4, "        from a"], [5, "        where b"], [6, '        """)']]}
+    cfm.fold(sql, set())
+    assert not any(len(r) == 3 for r in sql["code"])

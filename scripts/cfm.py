@@ -1821,13 +1821,35 @@ def check_quiz(flow, cards, errors):
         print("warning, quiz: only single-choice questions. Those can be passed by elimination: add an open one and a card one", file=sys.stderr)
 
 
+def docstring(code):
+    """Rows of the docstring after its first line: prose that pushes the code off the screen."""
+    body = next((i + 1 for i, (_, t) in enumerate(code) if t.rstrip().endswith(":")), len(code))
+    while body < len(code) and not code[body][1].strip():
+        body += 1
+    head = code[body][1].strip().lstrip("rRbBuU") if body < len(code) else ""
+    q = head[:3]
+    if q not in ('"""', "'''") or q in head[3:]:
+        return set()
+    end = next((i for i in range(body + 1, len(code)) if q in code[i][1]), body)
+    first = body + 1 if head[3:].strip() else body + 2  # the summary may sit under the quotes
+    return set(range(first, end + 1))
+
+
 def fold(c, marks):
-    """Hide the middle of long functions, always keeping the lines that arrows leave from."""
-    n = len(c["code"])
-    if n <= 26 or c.get("full"):
+    """Hide docstrings and the middle of long functions, always keeping the lines that arrows leave from."""
+    if c.get("full"):
+        return
+    doc = {i for i in docstring(c["code"]) if c["code"][i][0] not in marks}
+    if len(doc) < 3:
+        doc = set()
+    code = [row for i, row in enumerate(c["code"]) if i not in doc]
+    for i in doc:
+        c["code"][i].append(1)
+    n = len(code)
+    if n <= 26:
         return
     keep = set()
-    for i, (ln, _) in enumerate(c["code"]):
+    for i, (ln, _) in enumerate(code):
         if i < 4 or i >= n - 1 or ln in marks:
             keep |= {j for j in range(i - (1 if ln in marks else 0), i + (2 if ln in marks else 1)) if 0 <= j < n}
     idx = sorted(keep)
@@ -1835,7 +1857,7 @@ def fold(c, marks):
         if y - x <= 2:
             keep |= set(range(x, y))
     if n - len(keep) >= 6:
-        for i, row in enumerate(c["code"]):
+        for i, row in enumerate(code):
             if i not in keep:
                 row.append(1)
 

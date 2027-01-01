@@ -62,8 +62,8 @@ def test_walk_and_quiz(page_file, width, height):
 
 
 def test_a_big_map_opens_on_the_first_card(tmp_path):
-    names = [f"step{i}" for i in range(14)]
-    (tmp_path / "chain.py").write_text("".join(f"def {n}():\n    return {m}()\n\n\n" for n, m in zip(names, names[1:])) + "def step13():\n    return 1\n")
+    names = [f"step{i}" for i in range(24)]
+    (tmp_path / "chain.py").write_text("".join(f"def {n}():\n    return {m}()\n\n\n" for n, m in zip(names, names[1:])) + "def step23():\n    return 1\n")
     flow = {"title": "Chain", "summary": "s", "cards": [{"id": n, "symbol": n, "file": "chain.py"} for n in names],
             "edges": [{"from": n, "to": m, "at": m + "(", "label": "next"} for n, m in zip(names, names[1:])]}
     (tmp_path / "flow.json").write_text(json.dumps(flow))
