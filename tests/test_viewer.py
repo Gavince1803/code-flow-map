@@ -81,3 +81,40 @@ def test_a_big_map_opens_on_the_first_card(tmp_path):
         page.wait_for_timeout(600)
         assert page.locator("article").first.bounding_box()["width"] < near
         browser.close()
+
+
+def test_no_wire_in_the_overview_runs_behind_a_box(tmp_path):
+    """A wire behind a box reads as a call that is not there. Wide level, a call back up and recursion."""
+    kids = [f"k{i}" for i in range(7)]
+    (tmp_path / "a.py").write_text("def root(n):\n" + "".join(f"    {k}(n)\n" for k in kids) + "    return root(n - 1)\n\n\n"
+                                   + "".join(f"def {k}(n):\n    return root(n)\n\n\n" for k in kids))
+    edges = [{"from": "root", "to": k, "at": k + "(", "label": "x"} for k in kids]
+    edges += [{"from": "k0", "to": "root", "at": "root(", "label": "back"}, {"from": "root", "to": "root", "at": "root(n - 1", "label": "again"}]
+    flow = {"title": "Wide", "summary": "s", "cards": [{"id": x, "symbol": x, "file": "a.py"} for x in ["root", *kids]], "edges": edges}
+    (tmp_path / "flow.json").write_text(json.dumps(flow))
+    subprocess.run([sys.executable, str(CFM), "build", str(tmp_path / "flow.json"), "--root", str(tmp_path), "--out", str(tmp_path / "map.html")], check=True)
+    with sync.sync_playwright() as p:
+        exe = os.environ.get("CFM_BROWSER")
+        browser = p.chromium.launch(executable_path=exe, args=["--no-sandbox"] if exe else [])
+        page = browser.new_page(viewport={"width": 1440, "height": 900})
+        page.goto((tmp_path / "map.html").as_uri())
+        page.click("#fit")
+        page.wait_for_timeout(500)
+        hidden = page.evaluate("""() => {
+            const E = JSON.parse(document.getElementById('data').textContent).flows[0].edges;
+            const boxes = [...document.querySelectorAll('article')];
+            return [...document.querySelectorAll('#svg g path')].flatMap((path, i) => {
+                for (let s = 0; s <= path.getTotalLength(); s += 4) {
+                    const q = path.getPointAtLength(s);
+                    for (const a of boxes) {
+                        if (a.dataset.id === E[i].from || a.dataset.id === E[i].to) continue;
+                        const x = parseFloat(a.style.left), y = parseFloat(a.style.top);
+                        if (q.x > x + 1 && q.x < x + a.offsetWidth - 1 && q.y > y + 1 && q.y < y + a.offsetHeight - 1)
+                            return [E[i].from + ' > ' + E[i].to + ' behind ' + a.dataset.id];
+                    }
+                }
+                return [];
+            });
+        }""")
+        assert not hidden, hidden
+        browser.close()
