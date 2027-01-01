@@ -1265,8 +1265,10 @@ def read_index(path, maps):
     data, name = json.loads(pathlib.Path(path).read_text(encoding="utf-8")), os.path.basename(path)
     features = data["features"]
     ok = isinstance(features, list) and features and all(isinstance(f, dict) and f.get("name") and all(isinstance(f.get(k, ""), str) for k in ("name", "does", "group", "map")) for f in features)
+    unseen = data.get("unseen", [])
+    ok = ok and isinstance(unseen, list) and all(isinstance(u, str) for u in unseen)
     if not ok or not all(isinstance(data.get(k, ""), str) for k in ("title", "about")):
-        sys.exit(f"{name}: an index needs \"features\": [{{\"name\", \"does\", \"group\", \"map\"}}], see references/format.md")
+        sys.exit(f"{name}: an index needs \"features\": [{{\"name\", \"does\", \"group\", \"map\"}}] and, optionally, \"unseen\": [\"...\"], see references/format.md")
     at = {os.path.splitext(os.path.basename(m))[0]: i for i, m in enumerate(maps)}
     out = []
     for f in features:
@@ -1275,7 +1277,7 @@ def read_index(path, maps):
         if want and stem not in at:
             sys.exit(f"{name}: feature '{f['name']}' names the map '{want}', which was not passed to build")
         out.append({"name": f["name"], "does": f.get("does", ""), "group": f.get("group", ""), **({"flow": at[stem]} if want else {})})
-    return {"title": data.get("title", ""), "about": data.get("about", ""), "features": out}
+    return {"title": data.get("title", ""), "about": data.get("about", ""), "features": out, "unseen": unseen}
 
 
 def load_flow(r, path):
@@ -1562,6 +1564,8 @@ def markdown(data, out, code=False):
     if home:
         md += [f"# {flat(home['title'] or data['repo'])}", "", flat(home["about"]), ""]
         md += [f"- **{flat(f['name'])}**" + (f": {flat(f['does'])}" if f["does"] else "") + ("" if "flow" in f else say(" (sin mapa todavía)", " (no map yet)")) for f in home["features"]] + [""]
+        md += [say("Esta lista la escribe la IA y puede faltar algo.", "The AI wrote this list and something may be missing.")
+               + (say(" Sin revisar: ", " Not looked at: ") + "; ".join(flat(u) for u in home["unseen"]) + "." if home["unseen"] else ""), ""]
     for flow in data["flows"]:
         names = {c["id"]: c.get("name") or c.get("symbol", "").split("@")[0] or os.path.basename(c["file"]) for c in flow["cards"]}
         node = lambda i: "n_" + i.replace("-", "_")

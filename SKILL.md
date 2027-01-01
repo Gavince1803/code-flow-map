@@ -31,8 +31,8 @@ Guarda el JSON y el HTML en `.code-flow-map/` dentro del repo, con un nombre por
    - qué es el proyecto, para quién y por dónde se entra, en 2 o 3 frases sin jerga;
    - todas las funcionalidades, agrupadas por lo que consigue quien usa el programa y no por carpetas: de 4 a 10 grupos. Cada uno con una frase y su flujo, escrito como "qué pasa cuando…";
    - qué partes son comunes a varios grupos;
-   - qué partes del repo no has mirado o no encajan en ningún grupo. No des a entender que la lista está completa si no lo sabes.
-4. **Guarda esa lista** en `.code-flow-map/index.json` (formato en `references/format.md`). Es la portada de la página: cada funcionalidad con su grupo y una frase, y `map` solo en las que ya tienen mapa.
+   - qué partes del repo no has mirado o no encajan en ningún grupo. No des a entender que la lista está completa si no lo sabes. Esto va también en `unseen` de la portada, en frases que entienda quien no conoce el repo.
+4. **Guarda esa lista** en `.code-flow-map/index.json` (formato en `references/format.md`). Es la portada de la página: cada funcionalidad con su grupo y una frase, y `map` solo en las que ya tienen mapa. En `unseen`, lo que no has mirado: es lo que impide que la página parezca completa sin serlo. Quita de ahí lo que vayas revisando.
 5. **Haz un solo mapa**, el del flujo más representativo: corto, que cruce todas las capas y que comparta piezas con los demás. Di en una frase por qué empiezas por ese y sigue los pasos para un mapa. El `build` lleva los dos: `build index.json flujo.json`.
 6. **Cierra** con el siguiente flujo recomendado y qué enseñaría que este no enseña. No hagas más mapas hasta que lo pida: varios sin leer no enseñan nada y cuestan mucho.
 

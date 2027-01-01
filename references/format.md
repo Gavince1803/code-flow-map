@@ -60,9 +60,12 @@ El tipo sale de la forma: `answer` número = una opción; lista = varias; id de 
   "features": [
     {"group": "Cobrar", "name": "Pagar un pedido", "does": "Qué pasa al pulsar pagar.", "map": "pagar.json"},
     {"group": "Cobrar", "name": "Devolver un pago", "does": "Qué pasa al pedir la devolución."}
-  ]
+  ],
+  "unseen": ["Las tareas programadas de la carpeta jobs/", "La app móvil"]
 }
 ```
+
+`unseen` es lo que no has mirado o no sabes dónde encaja; sale al final de la portada, junto al aviso de que la lista puede estar incompleta.
 
 Se pasa a `build` junto con los mapas: `build index.json pagar.json --out mapa.html`. Las que tienen `map` se abren desde la portada y muestran cuántas tarjetas lleva entendidas quien lee; las demás salen como «sin mapa todavía», con un botón que copia la petición. Con `map`, el archivo tiene que estar entre los que se pasan.
 

@@ -9,7 +9,7 @@ An AI agent (or you) traces a flow. The program copies the code from the repo an
 - **Walk** the flow step by step, with the reason each piece exists
 - **Guess**: the next card stays hidden until you click the line that leads to it
 - **Quiz**: pick, point at a card, or explain in your own words, and say how sure you are. The result starts with what you were sure of and got wrong. Every answer shows the line of the repo behind it
-- **Front page**: everything the project does, which parts have a map, and how much of each you understand
+- **Front page**: everything the project does, which parts have a map, how much of each you understand, and what the AI did not look at
 - **Terms**: words you may not know, explained where they appear
 - One self-contained HTML file. No server and no account. The script runs on your machine, but the AI agent reads your code to make the map: check you are allowed to share it
 

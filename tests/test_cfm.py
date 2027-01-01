@@ -581,14 +581,15 @@ def test_every_quiz_answer_points_at_a_real_line(flow):
 def test_front_page_lists_what_has_a_map_and_what_does_not(tmp_path):
     r = repo(tmp_path, a_DOT_py="def pay():\n    return 1\n")
     (tmp_path / "pay.json").write_text(json.dumps({"title": "Pay", "cards": [{"id": "pay", "symbol": "pay"}]}))
-    front = {"title": "Shop", "features": [{"name": "Pay", "does": "Charges", "map": "pay.json"}, {"name": "Refund"}]}
+    front = {"title": "Shop", "features": [{"name": "Pay", "does": "Charges", "map": "pay.json"}, {"name": "Refund"}], "unseen": ["The jobs folder"]}
     (tmp_path / "index.json").write_text(json.dumps(front))
     build = lambda out: cfm.cmd_build(r, args(flows=[str(tmp_path / "index.json"), str(tmp_path / "pay.json")], out=str(tmp_path / out), lang="en", name=None, editor=False, code=False))
     build("m.html")
     data = json.loads(re.search(r'<script type="application/json" id="data">(.*?)</script>', (tmp_path / "m.html").read_text(), re.S)[1])
     assert [f.get("flow") for f in data["home"]["features"]] == [0, None] and len(data["flows"]) == 1
     build("m.md")
-    assert "**Refund** (no map yet)" in (tmp_path / "m.md").read_text()
+    assert data["home"]["unseen"] == ["The jobs folder"]
+    assert "**Refund** (no map yet)" in (tmp_path / "m.md").read_text() and "Not looked at: The jobs folder." in (tmp_path / "m.md").read_text()
     front["features"][1]["map"] = "refund.json"
     (tmp_path / "index.json").write_text(json.dumps(front))
     with pytest.raises(SystemExit, match="refund.json"):
@@ -606,3 +607,9 @@ def test_languages_without_a_parser_are_named(tmp_path, capsys):
     cfm.cmd_overview(r, None)
     assert "NOT READ" in capsys.readouterr().out
     assert "Not read: Kotlin 1" in r.one("g")[1]
+
+
+def test_front_page_unseen_must_be_a_list_of_text(tmp_path):
+    (tmp_path / "index.json").write_text(json.dumps({"features": [{"name": "Pay"}], "unseen": "jobs"}))
+    with pytest.raises(SystemExit, match="unseen"):
+        cfm.read_index(tmp_path / "index.json", [])

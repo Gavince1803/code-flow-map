@@ -187,11 +187,12 @@ def test_guessing_the_next_call(tmp_path, width):
 def test_front_page_opens_a_feature(tmp_path):
     chain(tmp_path)
     (tmp_path / "index.json").write_text(json.dumps({"title": "Shop", "about": "Sells things.", "features": [
-        {"group": "Buying", "name": "Checkout", "does": "Charges the cart", "map": "flow.json"}, {"group": "After", "name": "Refunds"}]}))
+        {"group": "Buying", "name": "Checkout", "does": "Charges the cart", "map": "flow.json"}, {"group": "After", "name": "Refunds"}], "unseen": ["Scheduled jobs"]}))
     with sync.sync_playwright() as p:
         browser, page, errors = open_page(p, build(tmp_path, "index.json", "flow.json"))
         home = page.locator("#home")
         assert home.is_visible() and "0 of 4 understood" in home.inner_text() and "No map yet" in home.inner_text()
+        assert "Scheduled jobs" in home.inner_text() and "something may be missing" in home.inner_text()
         page.keyboard.press("ArrowRight")  # the map behind the front page does not move
         page.click("[data-open='0']")
         assert not home.is_visible()
