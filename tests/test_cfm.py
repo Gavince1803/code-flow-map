@@ -110,31 +110,6 @@ def test_dynamic_link_needs_a_real_quote(flow):
     assert flow({**e, "unsure": True})[0]["edges"][0]["trust"] == "unsure"
 
 
-def test_diff_finds_users_and_missing_tests(tmp_path, capsys):
-    import subprocess
-    g = lambda *a: subprocess.run(["git", "-C", str(tmp_path), "-c", "user.name=t", "-c", "user.email=t@t", *a], check=True, capture_output=True)
-    repo(tmp_path, a__a_DOT_py="def low():\n    return 1\n\ndef top():\n    return low()\n\ndef alone():\n    return 1\n",
-         tests__test_a_DOT_py="from a.a import top\n\ndef test_top():\n    top()\n")
-    g("init", "-q"); g("add", "."); g("commit", "-qm", "x")
-    (tmp_path / "a/a.py").write_text("def low():\n    return 2\n\ndef top():\n    return low()\n\ndef alone():\n    return 2\n")
-    r, out = cfm.Repo(tmp_path), tmp_path / "d.json"
-    cfm.cmd_diff(r, type("A", (), {"base": "HEAD", "max": 9, "out": str(out)}))
-    text = capsys.readouterr().out
-    assert "2 functions changed" in text and "1 test files reach it" in text and "no test seen calling it" in text
-    flow, errors, _ = cfm.load_flow(r, out)
-    by = {c["id"]: c for c in flow["cards"]}
-    assert not errors and by["low"]["changed"] == [2] and "changed" not in by["top"] and flow["edges"][0]["trust"] == "exact"
-
-
-def test_diff_reports_removed_class_and_removed_lines(tmp_path, capsys):
-    commit(tmp_path, m_DOT_py="class Mailer:\n    pass\n", c_DOT_py="LIMIT = 10\nMAX = 5\n",
-           app_DOT_py="from m import Mailer\n\ndef go():\n    return Mailer()\n")
-    (tmp_path / "m.py").write_text("X = 1\n")
-    (tmp_path / "c.py").write_text("MAX = 6\n")
-    out = diff(tmp_path, capsys)
-    assert "REMOVED Mailer" in out and "app.py:4" in out and "- 1: LIMIT = 10" in out and "+ 1: MAX = 6" in out
-
-
 def test_check_fails_when_noted_code_changes(tmp_path, capsys):
     r = repo(tmp_path, a_DOT_py="def pay(x):\n    return x > 0\n")
     f = tmp_path / "f.json"
@@ -195,46 +170,15 @@ def args(**k):
     return type("A", (), {"base": "HEAD", "max": 9, "out": None, "file": None, "limit": 3, "lines": 80, "depth": 3, "most": 40, **k})
 
 
-def diff(tmp_path, capsys):
-    cfm.cmd_diff(cfm.Repo(tmp_path), args())
-    return capsys.readouterr().out
-
-
 def test_every_command_runs(tmp_path, capsys):
     r = repo(tmp_path, a__a_DOT_py="def low():\n    return 1\n\ndef main():\n    return low()\n")
     cfm.cmd_overview(r, args())
     cfm.cmd_show(r, args(symbol="low"))
-    cfm.cmd_impact(r, args(symbol="low"))
     cfm.cmd_path(r, args(start="main", end="low"))
     cfm.cmd_draft(r, args(symbol="main", out=str(tmp_path / "f.json")))
     cfm.cmd_check(r, args(flows=[str(tmp_path / "f.json")]))
     out = capsys.readouterr().out
     assert "Most used" in out and "low (a.py)" in out and "calls checked in the code" in out
-
-
-def test_diff_reports_removed_function_still_called(tmp_path, capsys):
-    commit(tmp_path, auth_DOT_py="def check(u):\n    return u\n\ndef helper():\n    return 1\n",
-           app_DOT_py="from auth import check\n\ndef view(u):\n    return check(u)\n")
-    (tmp_path / "auth.py").write_text("def helper():\n    return 1\n")
-    out = diff(tmp_path, capsys)
-    assert "REMOVED check" in out and "view (app.py:4)" in out and "0 functions changed and 1 removed" in out
-    (tmp_path / "auth.py").unlink()
-    assert "REMOVED helper" in diff(tmp_path, capsys)
-
-
-def test_diff_reports_changes_outside_functions(tmp_path, capsys):
-    commit(tmp_path, a_DOT_py="MAX = 5\n\ndef f(n):\n    return n < MAX\n")
-    (tmp_path / "a.py").write_text("MAX = 500\n\ndef f(n):\n    return n < MAX\n")
-    out = diff(tmp_path, capsys)
-    assert "Changed outside any function" in out and "1: MAX = 500" in out
-
-
-def test_diff_ignores_git_prefix_settings_and_reads_accents(tmp_path, capsys):
-    import subprocess
-    commit(tmp_path, **{"cálculo_DOT_py": "def f():\n    a = 1\n    return a\n"})
-    subprocess.run(["git", "-C", str(tmp_path), "config", "diff.mnemonicprefix", "true"], check=True)
-    (tmp_path / "cálculo.py").write_text("def f():\n    return a\n")  # only a removed line
-    assert "1 functions changed" in diff(tmp_path, capsys)
 
 
 def test_quote_that_does_not_name_the_destination_warns(flow, capsys):
@@ -266,11 +210,6 @@ def test_python_overload_stubs_are_not_the_target(tmp_path):
     r = repo(tmp_path, a_DOT_py="from typing import overload\n\n@overload\ndef f(x: int) -> int: ...\n@overload\ndef f(x: str) -> str: ...\ndef f(x):\n    return x\n\ndef run():\n    f(1)\n")
     c = next(c for c in r.calls if c.name == "f")
     assert c.level == "exact" and c.targets[0].start == 7
-
-
-def test_creating_an_object_reaches_its_constructor(tmp_path):
-    r = repo(tmp_path, a_DOT_py="class Base:\n    def __init__(self):\n        pass\n\nclass Kid(Base):\n    pass\n", tests__test_a_DOT_py="from a import Kid\n\ndef test_kid():\n    Kid()\n")
-    assert cfm.tests_of(r, r.one("Base.__init__")[0]) == (["tests/test_a.py"], [])
 
 
 def test_properties_decorators_and_handed_functions_count_as_use(tmp_path):
@@ -319,31 +258,6 @@ REPORTS = {
 }
 
 
-@pytest.mark.parametrize("kind", REPORTS)
-def test_coverage_formats_agree(tmp_path, kind):
-    r = repo(tmp_path, src__a_DOT_py=PY)
-    (tmp_path / "cov").write_text(REPORTS[kind])
-    cov = cfm.read_coverage(r, tmp_path / "cov")
-    assert cfm.ran(cov, r.one("used")[0]) == (2, 3) and cfm.ran(cov, r.one("unused")[0]) == (0, 1)
-
-
-def test_coverage_that_does_not_fit_is_refused(tmp_path):
-    r = repo(tmp_path, src__a_DOT_py=PY)
-    for bad in ("hello", "{}", "SF:other.py\nDA:1,1\n", "<!DOCTYPE x [<!ENTITY a 'b'>]><x/>"):
-        (tmp_path / "cov").write_text(bad)
-        with pytest.raises(SystemExit):
-            cfm.read_coverage(r, tmp_path / "cov")
-
-
-def test_diff_uses_coverage(tmp_path, capsys):
-    commit(tmp_path, src__a_DOT_py=PY)
-    (tmp_path / "src/a.py").write_text(PY.replace("return 3", "return 30").replace("return 2", "return 20"))
-    (tmp_path / "cov").write_text(REPORTS["lcov"])
-    cfm.cmd_diff(cfm.Repo(tmp_path), args(coverage=str(tmp_path / "cov")))
-    out = capsys.readouterr().out
-    assert "NOT RUN BY THE TESTS" in out and "tests run 2 of its 3 lines, 0 of the 1 changed" in out and "1 changed functions are not run" in out
-
-
 def page_flow(r, tmp_path, **extra):
     (tmp_path / "f.json").write_text(json.dumps({"title": "t", "edges": [], **extra}))
     return cfm.load_flow(r, tmp_path / "f.json")
@@ -383,11 +297,11 @@ def test_call_through_an_interface_has_its_own_mark(tmp_path):
 def test_quiz_kinds_and_terms(tmp_path):
     r = repo(tmp_path, W_DOT_java=JAVA)
     cards, o = [{"id": "go", "symbol": "W.go", "note": "Uses an overload"}], ["x", "y", "z"]
-    q = lambda **k: {"q": "?", "card": "go", **k}
+    q = lambda **k: {"q": "?", "card": "go", "proof": [{"file": "W.java", "text": "write(f, null)"}], **k}
     good = [q(options=o, answer=1), q(options=o, answer=[0, 2]), q(answer="go"), q(points=["a"])]
     f, errors, _ = page_flow(r, tmp_path, cards=cards, quiz=good, terms=[{"term": "Overload", "means": "m"}])
     assert not errors and [x["kind"] for x in f["quiz"]] == ["one", "many", "card", "open"]
-    for bad in (q(options=o, answer=3), q(options=o, answer=[0]), q(options=o, answer=[0, 1, 2]), q(answer="nope"), q(options=o, answer=True), {"q": "?", "points": ["a"], "card": "nope"}):
+    for bad in (q(options=o, answer=3), q(options=o, answer=[0]), q(options=o, answer=[0, 1, 2]), q(answer="nope"), q(options=o, answer=True), q(points=["a"], card="nope")):
         assert page_flow(r, tmp_path, cards=cards, quiz=[bad])[1], bad
     assert "appears in no note" in page_flow(r, tmp_path, cards=cards, terms=[{"term": "monad", "means": "m"}])[1][0]
 
@@ -444,11 +358,6 @@ def test_link_to_a_secret_file_is_not_read(tmp_path):
     assert repo(tmp_path, a_DOT_py="x = 1\n").text("notes.txt") is None
 
 
-def test_diff_points_at_names_written_as_text(tmp_path):
-    r = repo(tmp_path, p_DOT_py="def line_total():\n    pass\n", r_DOT_py='COLUMNS = {"total": "line_total"}\n', tests__t_DOT_py='x = "line_total"\n')
-    assert cfm.named_in_strings(r, r.one("line_total")[0]) == ["r.py:1"]
-
-
 def test_quote_can_name_a_card_that_is_not_a_symbol(tmp_path):
     r = repo(tmp_path, a_DOT_py="x = 1\n")
     card = {"file": "001_init.sql", "name": "tabla orders"}
@@ -484,22 +393,6 @@ def commit_all(path):
     subprocess.run(["git", "-C", str(path), "commit", "-qm", "x"], check=True)
 
 
-def test_diff_of_a_branch_leaves_out_what_the_base_did_since(tmp_path, capsys):
-    git_init(tmp_path)
-    (tmp_path / "m.py").write_text("def a():\n    return 1\n\ndef b():\n    return 1\n")
-    commit_all(tmp_path)
-    subprocess.run(["git", "-C", str(tmp_path), "checkout", "-qb", "feat"], check=True)
-    (tmp_path / "m.py").write_text("def a():\n    return 2\n\ndef b():\n    return 1\n")
-    commit_all(tmp_path)
-    subprocess.run(["git", "-C", str(tmp_path), "checkout", "-q", "main"], check=True)
-    (tmp_path / "other.py").write_text("def c():\n    return 3\n")
-    commit_all(tmp_path)
-    subprocess.run(["git", "-C", str(tmp_path), "checkout", "-q", "feat"], check=True)
-    cfm.cmd_diff(cfm.Repo(str(tmp_path)), args(base="main", coverage=None, max=12, out=None))
-    out = capsys.readouterr().out
-    assert "1 functions changed and 0 removed" in out and "REMOVED" not in out and "where this branch left main" in out
-
-
 def test_commonjs_require_and_module_exports(tmp_path):
     r = repo(tmp_path, lib__users_DOT_js="function list() {}\nexports.save = function () {}\nmodule.exports.list = list\n",
              lib__make_DOT_js="function build() {}\nmodule.exports = build\n",
@@ -516,14 +409,6 @@ def test_a_library_from_require_is_not_a_local_function(tmp_path):
     assert go(r, "run", "session") == ("external", [])
 
 
-def test_impact_counts_code_outside_functions(tmp_path, capsys):
-    r = repo(tmp_path, users_DOT_js="function listUsers() {}\nmodule.exports = { listUsers }\n",
-             app_DOT_js='const { listUsers } = require("./users")\napp.get("/users", listUsers)\n')
-    cfm.cmd_impact(r, args(symbol="listUsers", file=None, depth=4, most=40))
-    out = capsys.readouterr().out
-    assert "(top level) (app.js:2)" in out and "1 found" in out
-
-
 def test_python_module_inside_a_package_does_not_shadow_the_library(tmp_path):
     r = repo(tmp_path, pkg__json_DOT_py="def dumps(x):\n    pass\n", pkg____init___DOT_py="",
              m_DOT_py="import json\n\ndef run():\n    json.dumps(1)\n")
@@ -536,15 +421,6 @@ def test_vue_script_and_template(tmp_path):
                        '<style>\n.a { color: rgb(0,0,0) }\n</style>\n')
     assert r.one("save")[0].start == 6 and not r.broken
     assert sorted((c.name, c.line, c.level) for c in r.calls if c.level != "external") == [("money", 2, "exact"), ("save", 2, "exact")]
-
-
-def test_languages_without_a_parser_are_named(tmp_path, capsys):
-    r = repo(tmp_path, a_DOT_py="def f():\n    pass\n", B_DOT_kt="fun g() {}\n")
-    cfm.cmd_overview(r, None)
-    cfm.cmd_impact(r, args(symbol="f", file=None, depth=4, most=40))
-    out = capsys.readouterr().out
-    assert "NOT READ" in out and "Not read, so callers there do not show: Kotlin 1" in out
-    assert "Not read: Kotlin 1" in r.one("g")[1]
 
 
 def test_windows_line_endings_do_not_change_the_code(tmp_path):
@@ -582,20 +458,6 @@ TRACES = {
 }
 
 
-@pytest.mark.parametrize("ext", TRACES)
-def test_trace_reads_a_stack_back_caller_first(tmp_path, capsys, ext):
-    log, code, lines = TRACES[ext]
-    name = "src__com__x__A_DOT_java" if ext == "java" else f"src__a_DOT_{ext}"
-    r = repo(tmp_path, **{name.replace("__com__x__", "__"): code})
-    (tmp_path / "log.txt").write_text(log)
-    cfm.cmd_trace(r, args(log=str(tmp_path / "log.txt"), out=str(tmp_path / "t.json")))
-    got = [int(x) for x in re.findall(r"^\d+\. .*:(\d+)\)", capsys.readouterr().out, re.M)]
-    assert got == lines
-    flow = json.loads((tmp_path / "t.json").read_text())
-    assert len(flow["edges"]) == 1 and not flow["edges"][0].get("unsure")
-    assert not cfm.load_flow(r, tmp_path / "t.json")[1]
-
-
 def test_build_writes_markdown_with_a_diagram(tmp_path):
     r = repo(tmp_path, a_DOT_py="def low():\n    pass\n\ndef run():\n    low()\n")
     (tmp_path / "f.json").write_text(json.dumps({"title": "T", "cards": [{"id": "run", "symbol": "run", "note": "Starts."}, {"id": "low", "symbol": "low"}],
@@ -606,18 +468,6 @@ def test_build_writes_markdown_with_a_diagram(tmp_path):
     assert "1. **run** · [`a.py:4`](<../a.py#L4>): Starts." in md and "```py" not in md and "<details>" not in md
     cfm.cmd_build(r, args(flows=[str(tmp_path / "f.json")], out=str(tmp_path / "m2.md"), lang="en", coverage=None, name=None, editor=False, code=True))
     assert "```py\ndef run():" in (tmp_path / "m2.md").read_text()
-
-
-def test_trace_keeps_the_stacks_of_a_log_apart(tmp_path, capsys):
-    r = repo(tmp_path, a_DOT_py="def one():\n    raise ValueError\n\ndef two():\n    raise KeyError\n\ndef run():\n    one()\n    two()\n")
-    tb = 'Traceback (most recent call last):\n  File "a.py", line {0}, in run\n    x()\n    ^^^\n  File "a.py", line {1}, in x\n    raise\nError\n'
-    log = "INFO start\n" + tb.format(8, 2) + "INFO retry\n" + tb.format(9, 5) + "INFO retry\n" + tb.format(8, 2)
-    (tmp_path / "log.txt").write_text(log)
-    cfm.cmd_trace(r, args(log=str(tmp_path / "log.txt"), out=str(tmp_path / "t.json")))
-    said = capsys.readouterr().out
-    assert "2 different stacks" in said and "seen 2 times" in said
-    flow = json.loads((tmp_path / "t.json").read_text())
-    assert sorted((e["from"], e["to"]) for e in flow["edges"]) == [("run", "one"), ("run", "two")]  # nothing from one to run
 
 
 def test_languages_without_a_parser_can_still_be_mapped_by_hand(tmp_path):
@@ -716,3 +566,43 @@ def test_docstrings_are_folded_but_the_code_under_them_is_not():
     sql = {"code": [[1, "def f(db):"], [2, "    db.run("], [3, '        """select *'], [4, "        from a"], [5, "        where b"], [6, '        """)']]}
     cfm.fold(sql, set())
     assert not any(len(r) == 3 for r in sql["code"])
+
+
+def test_every_quiz_answer_points_at_a_real_line(flow):
+    e = {"from": "one", "to": "two", "at": "two()"}
+    q = {"q": "?", "options": ["a", "b"], "answer": 0, "card": "one"}
+    assert 'needs "proof"' in flow(e, quiz=[dict(q)])[1][0]
+    assert "proof not found" in flow(e, quiz=[{**q, "proof": [{"file": "a/a.py", "text": "return nothing"}]}])[1][0]
+    assert "too short" in flow(e, quiz=[{**q, "proof": [{"file": "a/a.py", "text": "one"}]}])[1][0]
+    f, errors, _ = flow(e, quiz=[{**q, "proof": [{"file": "a/a.py", "text": "def two():"}]}])
+    assert not errors and f["quiz"][0]["proof"][0]["line"] == 4
+
+
+def test_front_page_lists_what_has_a_map_and_what_does_not(tmp_path):
+    r = repo(tmp_path, a_DOT_py="def pay():\n    return 1\n")
+    (tmp_path / "pay.json").write_text(json.dumps({"title": "Pay", "cards": [{"id": "pay", "symbol": "pay"}]}))
+    front = {"title": "Shop", "features": [{"name": "Pay", "does": "Charges", "map": "pay.json"}, {"name": "Refund"}]}
+    (tmp_path / "index.json").write_text(json.dumps(front))
+    build = lambda out: cfm.cmd_build(r, args(flows=[str(tmp_path / "index.json"), str(tmp_path / "pay.json")], out=str(tmp_path / out), lang="en", name=None, editor=False, code=False))
+    build("m.html")
+    data = json.loads(re.search(r'<script type="application/json" id="data">(.*?)</script>', (tmp_path / "m.html").read_text(), re.S)[1])
+    assert [f.get("flow") for f in data["home"]["features"]] == [0, None] and len(data["flows"]) == 1
+    build("m.md")
+    assert "**Refund** (no map yet)" in (tmp_path / "m.md").read_text()
+    front["features"][1]["map"] = "refund.json"
+    (tmp_path / "index.json").write_text(json.dumps(front))
+    with pytest.raises(SystemExit, match="refund.json"):
+        build("m.html")
+
+
+def test_creating_an_object_reaches_its_constructor(tmp_path):
+    r = repo(tmp_path, a_DOT_py="class Base:\n    def __init__(self):\n        pass\n\nclass Kid(Base):\n    pass\n\ndef make():\n    Kid()\n")
+    c = next(c for c in r.calls if c.caller and c.caller.qual == "make")
+    assert "Base.__init__" in [t.qual for t in r.lands(c)]
+
+
+def test_languages_without_a_parser_are_named(tmp_path, capsys):
+    r = repo(tmp_path, a_DOT_py="def f():\n    pass\n", B_DOT_kt="fun g() {}\n")
+    cfm.cmd_overview(r, None)
+    assert "NOT READ" in capsys.readouterr().out
+    assert "Not read: Kotlin 1" in r.one("g")[1]

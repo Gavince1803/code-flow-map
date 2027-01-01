@@ -195,7 +195,17 @@
    ],
    "answer": 1,
    "why": "request() opens a Client in a with block and closes it when the call ends.",
-   "card": "request"
+   "card": "request",
+   "proof": [
+    {
+     "file": "httpx/_api.py",
+     "text": "    ) as client:"
+    },
+    {
+     "file": "httpx/_api.py",
+     "text": "with Client("
+    }
+   ]
   },
   {
    "q": "The server answers 302 and you did not pass follow_redirects. What do you get?",
@@ -206,13 +216,25 @@
    ],
    "answer": 2,
    "why": "The next request is built either way. With redirects off, it is stored in the response and the loop returns.",
-   "card": "redirect-loop"
+   "card": "redirect-loop",
+   "proof": [
+    {
+     "file": "httpx/_client.py",
+     "text": "response.next_request = request"
+    }
+   ]
   },
   {
    "q": "Users report that their token leaks to another site after a redirect. Point at the card where you would look first.",
    "answer": "redirect-headers",
    "why": "This is where the headers of the new request are decided. Authorization is dropped when the origin changes, except for a direct HTTP to HTTPS redirect.",
-   "card": "redirect-headers"
+   "card": "redirect-headers",
+   "proof": [
+    {
+     "file": "httpx/_client.py",
+     "text": "headers.pop(\"Authorization\", None)"
+    }
+   ]
   },
   {
    "q": "Which of these can happen inside a single httpx.get()?",
@@ -228,7 +250,21 @@
     3
    ],
    "why": "Auth may yield again, a redirect you did not follow is left in next_request, and send() reads the body unless you stream. Each get() opens and closes its own client.",
-   "card": "request"
+   "card": "request",
+   "proof": [
+    {
+     "file": "httpx/_client.py",
+     "text": "request = next_request"
+    },
+    {
+     "file": "httpx/_client.py",
+     "text": "response.next_request = request"
+    },
+    {
+     "file": "httpx/_client.py",
+     "text": "if not stream:"
+    }
+   ]
   },
   {
    "q": "You want a new auth scheme that needs a second request after a 401. Where do you write it?",
@@ -239,7 +275,13 @@
    ],
    "answer": 2,
    "why": "The client only runs the generator. Each extra yield is an extra request, and the loop does not change.",
-   "card": "auth-loop"
+   "card": "auth-loop",
+   "proof": [
+    {
+     "file": "httpx/_client.py",
+     "text": "next_request = auth_flow.send(response)"
+    }
+   ]
   },
   {
    "q": "Explain why auth is a generator and not a function that adds a header.",
@@ -250,7 +292,13 @@
     "Adding a scheme does not change the client"
    ],
    "why": "The generator turns a conversation into straight-line code, and keeps the sending in one place.",
-   "card": "auth-loop"
+   "card": "auth-loop",
+   "proof": [
+    {
+     "file": "httpx/_auth.py",
+     "text": "response = yield request"
+    }
+   ]
   }
  ],
  "terms": [

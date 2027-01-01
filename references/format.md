@@ -13,10 +13,11 @@
      "proof": [{"file": "src/ai/index.ts", "text": "mock ? s.mock : s.real"}]}
   ],
   "quiz": [
-    {"q": "¿Qué pasa si falla un juez?", "options": ["…", "…", "…"], "answer": 1, "why": "…", "card": "run"},
-    {"q": "¿Qué es verdad si…?", "options": ["…", "…", "…", "…"], "answer": [0, 2], "why": "…", "card": "run"},
-    {"q": "Sale una nota repetida. Señala dónde mirarías.", "answer": "judge", "why": "…", "card": "judge"},
-    {"q": "Explica por qué…", "points": ["Idea que debe salir", "Otra"], "why": "…", "card": "run"}
+    {"q": "¿Qué pasa si falla un juez?", "options": ["…", "…", "…"], "answer": 1, "why": "…", "card": "run",
+     "proof": [{"file": "src/jury/service.ts", "text": "if (!verdict) continue;"}]},
+    {"q": "¿Qué es verdad si…?", "options": ["…", "…", "…", "…"], "answer": [0, 2], "why": "…", "card": "run", "proof": […]},
+    {"q": "Sale una nota repetida. Señala dónde mirarías.", "answer": "judge", "why": "…", "card": "judge", "proof": […]},
+    {"q": "Explica por qué…", "points": ["Idea que debe salir", "Otra"], "why": "…", "card": "run", "proof": […]}
   ],
   "terms": [{"term": "idempotente", "means": "Que repetirlo no cambia el resultado. Aquí evita cobrar dos veces."}]
 }
@@ -26,7 +27,7 @@
 - `id`: minúsculas, dígitos y guiones. `symbol`: el programa busca el código. `file`: si el nombre se repite.
 - Sin símbolo (SQL, YAML, plantillas): `file` y `ranges`.
 - Las funciones largas se pliegan solas y conservan las líneas de donde sale una flecha. `keep`: más líneas que conservar. `full: true`: no plegar.
-- Opcionales: `name`, `group`, `note`, `warn`, `col` (columna fija), `changed` (líneas cambiadas; las pone `diff`).
+- Opcionales: `name`, `group`, `note`, `warn`, `col` (columna fija).
 
 ## edges
 - `at`: texto literal de la línea de donde sale. Si aparece varias veces, añade `line`.
@@ -48,7 +49,22 @@ El programa comprueba que la cita existe, no que demuestre el enlace. Eso lo tie
 
 ## quiz
 
-El tipo sale de la forma: `answer` número = una opción; lista = varias; id de tarjeta y sin `options` = señalar en el mapa; `points` = abierta, la persona escribe y luego marca qué dijo. Las opciones se barajan: no escribas "la primera" ni "todas las anteriores". `why` y `card` siempre.
+El tipo sale de la forma: `answer` número = una opción; lista = varias; id de tarjeta y sin `options` = señalar en el mapa; `points` = abierta, la persona escribe y luego marca qué dijo. Las opciones se barajan: no escribas "la primera" ni "todas las anteriores". `why`, `card` y `proof` siempre. `proof` es la línea literal del repo que demuestra la respuesta, como en las flechas: si no existe, `build` falla, y la página la enseña al contestar. Cópiala entera; una palabra suelta no vale.
+
+## index.json (la portada)
+
+```json
+{
+  "title": "Nombre del proyecto",
+  "about": "Qué es y para quién, en una o dos frases.",
+  "features": [
+    {"group": "Cobrar", "name": "Pagar un pedido", "does": "Qué pasa al pulsar pagar.", "map": "pagar.json"},
+    {"group": "Cobrar", "name": "Devolver un pago", "does": "Qué pasa al pedir la devolución."}
+  ]
+}
+```
+
+Se pasa a `build` junto con los mapas: `build index.json pagar.json --out mapa.html`. Las que tienen `map` se abren desde la portada y muestran cuántas tarjetas lleva entendidas quien lee; las demás salen como «sin mapa todavía», con un botón que copia la petición. Con `map`, el archivo tiene que estar entre los que se pasan.
 
 ## terms
 

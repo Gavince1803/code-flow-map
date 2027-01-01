@@ -28,8 +28,8 @@ def main():
 
     env = {k: v for k, v in os.environ.items() if k not in ("PYTHONUTF8", "PYTHONIOENCODING")}
 
-    def run(*args, expect, stdin=None):
-        p = subprocess.run(["uv", "run", "-q", str(CFM), *args], cwd=root, env=env, capture_output=True, input=stdin)
+    def run(*args, expect):
+        p = subprocess.run(["uv", "run", "-q", str(CFM), *args], cwd=root, env=env, capture_output=True)
         out = p.stdout.decode("utf-8")
         print(f"$ cfm {' '.join(args)}\n{out}{p.stderr.decode('utf-8', 'replace')}", flush=True)
         assert p.returncode == 0, f"{args[0]} exited with {p.returncode}"
@@ -37,10 +37,8 @@ def main():
 
     run("overview", expect="source files")
     run("show", "cobrar", expect="excepción")
-    run("impact", "cobrar", expect="pagar")
     run("path", "pagar", "cobrar", expect="cobrar")
     run("draft", "pagar", "--out", "draft.json", expect="draft.json")
-    run("diff", "HEAD", "--out", "diff.json", expect="cobrar")
     run("stamp", "draft.json", expect="")
     run("check", "draft.json", expect="")
     run("build", "draft.json", "--out", "map.html", "--lang", "es", expect="map.html")
@@ -48,11 +46,8 @@ def main():
     assert "sin excepción" in (root / "docs" / "map.md").read_text(encoding="utf-8")
     assert json.loads((root / "draft.json").read_text(encoding="utf-8"))["cards"]
 
-    # a real traceback from this machine, with its own path separators
-    failing = [sys.executable, "-c", "import app.main"]
-    (root / "app" / "cobro.py").write_bytes(b"def cobrar(pedido):\r\n    return pedido['total']\r\n")
-    trace = subprocess.run(failing, cwd=root, capture_output=True, env=env).stderr
-    run("trace", expect="cobrar (app/cobro.py:2)", stdin=trace)
+    (root / "index.json").write_text(json.dumps({"title": "Pedidos", "features": [{"name": "Cobrar", "map": "draft.json"}, {"name": "Devolución"}]}), encoding="utf-8")
+    run("build", "index.json", "draft.json", "--out", "map.html", "--lang", "es", expect="map.html")
     print("smoke: ok")
 
 
