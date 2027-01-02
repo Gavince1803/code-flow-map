@@ -17,8 +17,8 @@ def page_file(tmp_path_factory):
     d = tmp_path_factory.mktemp("viewer")
     (d / "shop.py").write_text("def pay(total):\n    return total\n\n\ndef checkout(cart):\n    return pay(sum(cart))\n")
     flow = {"title": "Checkout", "summary": "From cart to payment",
-            "cards": [{"id": "checkout", "symbol": "checkout", "file": "shop.py", "note": "Adds up the cart."},
-                      {"id": "pay", "symbol": "pay", "file": "shop.py", "note": "Returns the total."}],
+            "cards": [{"id": "checkout", "symbol": "checkout", "file": "shop.py", "does": "Adds up the cart.", "note": "Adds up the cart."},
+                      {"id": "pay", "symbol": "pay", "file": "shop.py", "does": "Returns the total.", "note": "Returns the total."}],
             "edges": [{"from": "checkout", "to": "pay", "at": "pay", "line": 6, "label": "total"}],
             "terms": [{"term": "cart", "means": "The list of prices."}],
             "quiz": [{"card": "pay", "q": "What does pay get?", "options": ["The total", "The cart"], "answer": 0, "why": "sum first", "proof": CITE},
@@ -145,41 +145,83 @@ def chain(tmp_path):
     (tmp_path / "flow.json").write_text(json.dumps(flow))
 
 
+def explained(tmp_path):
+    (tmp_path / "shop.py").write_text("def start(cart):\n    return checkout(cart)\n\n\ndef checkout(cart):\n    return sum(cart)\n")
+    cite = [{"file": "shop.py", "text": "return sum(cart)"}]
+    flow = {"title": "Checkout", "example": "A cart with 2 and 3.",
+            "cards": [{"id": "start", "symbol": "start", "does": "Receives the cart.", "here": "The list 2, 3 comes in."},
+                      {"id": "checkout", "symbol": "checkout", "does": "Adds the prices with a reducer.", "here": "2 and 3 become 5.", "note": "One place to add."}],
+            "edges": [{"from": "start", "to": "checkout", "at": "checkout("}],
+            "terms": [{"term": "reducer", "means": "Something that turns many values into one."}],
+            "quiz": [{"card": "checkout", "q": "What comes out?", "options": ["5", "23"], "answer": 0, "why": "They are added.", "proof": cite},
+                     {"card": "checkout", "q": "Explain it", "points": ["adds the prices", "returns the total"], "why": "sum", "proof": cite}]}
+    (tmp_path / "flow.json").write_text(json.dumps(flow))
+
+
 @pytest.mark.parametrize("width", [1440, 390])
-def test_guessing_the_next_call(tmp_path, width):
-    """The next card stays hidden until its line is clicked, and nothing else gives it away."""
-    chain(tmp_path)
+def test_walk_explains_and_follows_the_example(tmp_path, width):
+    explained(tmp_path)
     with sync.sync_playwright() as p:
         browser, page, errors = open_page(p, build(tmp_path, "flow.json"), width)
-        page.click("#guess")
-        now = lambda: page.locator("article.now").get_attribute("data-id")
-        shown = lambda: page.locator("article:visible").count()
-        line = lambda card, n: page.locator(f"article[data-id={card}] [data-n='{n}']").dispatch_event("click")
-        assert now() == "start" and shown() == 1
-        loud = lambda: page.evaluate("""() => [...document.querySelectorAll('#world article mark')].filter(m => m.offsetParent && getComputedStyle(m.closest('article')).visibility !== 'hidden')
-            .filter(m => { const c = getComputedStyle(m); return c.backgroundColor !== 'rgba(0, 0, 0, 0)' || parseFloat(c.borderBottomWidth) > 0 || c.color !== getComputedStyle(m.parentElement).color }).map(m => m.textContent)""")
-        assert loud() == []  # nothing on screen singles out the answer
-        assert page.locator("#svg g").count() == 0
-        page.keyboard.press("ArrowRight")  # the arrow keys do not give it away either
-        assert now() == "start" and shown() == 1
-        line("start", 2)  # calls log: part of the walk, but later
-        assert page.locator(".which b").inner_text() and shown() == 1
-        line("start", 3)
-        assert now() == "checkout" and shown() == 2
-        assert loud() == ["checkout("]  # the call already guessed, and nothing else
-        page.locator("article[data-id=checkout] [data-n='7']").focus()
-        page.keyboard.press("Enter")
-        assert now() == "pay" and shown() == 3
-        assert page.locator("#next").inner_text().startswith("Back to")  # the next call is in an earlier card
+        page.click("#fit")
+        steps = page.locator("#list")
+        assert "A cart with 2 and 3." in steps.inner_text() and "it was not run" in steps.inner_text()
         page.click("#next")
-        assert now() == "start" and shown() == 3
-        page.click("#next")  # show me
-        assert now() == "log" and shown() == 4
-        assert "1 of 3" in page.locator("#steps .which").inner_text()
-        page.click("[data-restart]")
-        assert now() == "start" and shown() == 1
-        page.click("#walk")
-        assert shown() == 4
+        assert "Receives the cart." in steps.inner_text() and "The list 2, 3 comes in." in steps.inner_text()
+        assert "many values into one" not in page.locator("#steps").inner_text()  # not used yet
+        page.click("#next")
+        here = page.locator("#steps li.now").inner_text()
+        assert all(x in here for x in ("reducer", "many values into one", "2 and 3 become 5.", "Why it is like this", "One place to add."))
+        assert page.locator("#steps .t").count() == 0  # explained in the open, so not also hidden behind a click
+        assert not errors, errors
+        browser.close()
+
+
+def test_i_dont_know_explains_instead_of_grading(tmp_path):
+    explained(tmp_path)
+    with sync.sync_playwright() as p:
+        browser, page, errors = open_page(p, build(tmp_path, "flow.json"))
+        page.click("#quiz")
+        box = page.locator("#quizbox")
+        for _ in range(2):
+            page.click("[data-dk]")
+            shown = box.inner_text()
+            assert "Here it is." in shown and "Adds the prices with a reducer." in shown and page.locator("[data-sure]").count() == 0
+            assert "What it had to include" in shown or page.locator(".o.y").count() == 1 and page.locator(".o.n").count() == 0
+            page.click("[data-nextq]")
+        assert "0 of 2" in box.inner_text()
+        assert not errors, errors
+        browser.close()
+
+
+def test_labels_of_arrows_into_one_card_do_not_overlap(tmp_path):
+    (tmp_path / "a.py").write_text("def root():\n    left()\n    right()\n\n\ndef left():\n    end()\n\n\ndef right():\n    end()\n\n\ndef end():\n    pass\n")
+    flow = {"title": "Join", "cards": [{"id": n, "symbol": n} for n in ("root", "left", "right", "end")],
+            "edges": [{"from": "root", "to": "left", "at": "left("}, {"from": "root", "to": "right", "at": "right("},
+                      {"from": "left", "to": "end", "at": "end(", "label": "asks for the commands"}, {"from": "right", "to": "end", "at": "end(", "label": "registers them"}]}
+    (tmp_path / "flow.json").write_text(json.dumps(flow))
+    with sync.sync_playwright() as p:
+        browser, page, errors = open_page(p, build(tmp_path, "flow.json"))
+        page.click("#fit")
+        page.wait_for_timeout(500)
+        a, b = [page.locator("#svg text").nth(i).bounding_box() for i in range(2)]
+        assert abs(a["y"] - b["y"]) >= 20, (a, b)  # one line of text each
+        assert page.evaluate("() => [...document.querySelectorAll('#svg > g')].map(g => !!g.querySelector('path')).join()").startswith("true,true,true,true,false")  # words go over the wires
+        assert not errors, errors
+        browser.close()
+
+
+@pytest.mark.parametrize("width", [1440, 390])
+def test_a_long_name_stays_inside_its_answer(tmp_path, width):
+    (tmp_path / "shop.py").write_text("def start():\n    return 1\n")
+    flow = {"title": "Long", "cards": [{"id": "start", "symbol": "start", "does": "x"}], "edges": [],
+            "quiz": [{"card": "start", "q": "Where?", "answer": 0, "why": "x", "proof": [{"file": "shop.py", "text": "return 1"}],
+                      "options": ["Add it to CoreSedaPluginFactoryWithAVeryLongName.getCliPluginsForTheCommandLine", "No"]}]}
+    (tmp_path / "flow.json").write_text(json.dumps(flow))
+    with sync.sync_playwright() as p:
+        browser, page, errors = open_page(p, build(tmp_path, "flow.json"), width)
+        page.click("#quiz")
+        assert page.evaluate("() => [...document.querySelectorAll('.o')].every(o => o.scrollWidth <= o.clientWidth)")
         assert not errors, errors
         browser.close()
 
@@ -201,17 +243,4 @@ def test_front_page_opens_a_feature(tmp_path):
         page.click("#all")
         assert "1 of 4 understood" in home.inner_text()
         assert not errors, errors
-        browser.close()
-
-
-def test_guessing_hides_a_red_call_too(tmp_path):
-    (tmp_path / "a.py").write_text("def go(x):\n    HOOKS[x]()\n\n\ndef hit():\n    pass\n\n\nHOOKS = {1: hit}\n")
-    flow = {"title": "Hooks", "cards": [{"id": n, "symbol": n} for n in ("go", "hit")],
-            "edges": [{"from": "go", "to": "hit", "at": "HOOKS[x]()", "proof": [{"file": "a.py", "text": "HOOKS = {1: hit}"}]}]}
-    (tmp_path / "flow.json").write_text(json.dumps(flow))
-    with sync.sync_playwright() as p:
-        browser, page, errors = open_page(p, build(tmp_path, "flow.json"))
-        page.click("#guess")
-        colors = page.evaluate("() => { const m = document.querySelector('#world mark'); return [getComputedStyle(m).color, getComputedStyle(m.parentElement).color] }")
-        assert colors[0] == colors[1] and not errors
         browser.close()

@@ -82,7 +82,7 @@ def flow(tmp_path):
     r = repo(tmp_path, a__a_DOT_py="def one():\n    two()\n\ndef two():\n    HOOKS['x']()\n\ndef three():\n    pass\n\nHOOKS = {'x': three}\n")
 
     def load(edge, **extra):
-        cards = [{"id": i, "symbol": i} for i in ("one", "two", "three")]
+        cards = [{"id": i, "symbol": i, "does": "x"} for i in ("one", "two", "three")]
         (tmp_path / "f.json").write_text(json.dumps({"title": "t", "cards": cards, "edges": [edge], **extra}))
         return cfm.load_flow(r, tmp_path / "f.json")
     return load
@@ -296,7 +296,7 @@ def test_call_through_an_interface_has_its_own_mark(tmp_path):
 
 def test_quiz_kinds_and_terms(tmp_path):
     r = repo(tmp_path, W_DOT_java=JAVA)
-    cards, o = [{"id": "go", "symbol": "W.go", "note": "Uses an overload"}], ["x", "y", "z"]
+    cards, o = [{"id": "go", "symbol": "W.go", "does": "Writes.", "note": "Uses an overload"}], ["x", "y", "z"]
     q = lambda **k: {"q": "?", "card": "go", "proof": [{"file": "W.java", "text": "write(f, null)"}], **k}
     good = [q(options=o, answer=1), q(options=o, answer=[0, 2]), q(answer="go"), q(points=["a"])]
     f, errors, _ = page_flow(r, tmp_path, cards=cards, quiz=good, terms=[{"term": "Overload", "means": "m"}])
@@ -613,3 +613,10 @@ def test_front_page_unseen_must_be_a_list_of_text(tmp_path):
     (tmp_path / "index.json").write_text(json.dumps({"features": [{"name": "Pay"}], "unseen": "jobs"}))
     with pytest.raises(SystemExit, match="unseen"):
         cfm.read_index(tmp_path / "index.json", [])
+
+
+def test_a_question_needs_a_card_the_map_explains(tmp_path):
+    r = repo(tmp_path, a_DOT_py="def pay():\n    return 1\n")
+    q = {"q": "?", "options": ["a", "b"], "answer": 0, "card": "pay", "proof": [{"file": "a.py", "text": "return 1"}]}
+    _, errors, _ = page_flow(r, tmp_path, cards=[{"id": "pay", "symbol": "pay", "note": "Why only."}], quiz=[q])
+    assert 'has no "does"' in errors[0]

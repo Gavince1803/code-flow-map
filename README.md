@@ -6,11 +6,10 @@ An AI agent (or you) traces a flow. The program copies the code from the repo an
 
 ![One step of a flow: the code, the exact call that leaves it, and the index](docs/screenshot.png)
 
-- **Walk** the flow step by step, with the reason each piece exists
-- **Guess**: the next card stays hidden until you click the line that leads to it
-- **Quiz**: pick, point at a card, or explain in your own words, and say how sure you are. The result starts with what you were sure of and got wrong. Every answer shows the line of the repo behind it
+- **Walk** the flow step by step: what each piece does in plain words, what happens there to one concrete example, and why it is like that
+- **Quiz**: pick, point at a card, or explain in your own words, and say how sure you are. The result starts with what you were sure of and got wrong. If you don't know, it explains instead. Every answer shows the line of the repo behind it
 - **Front page**: everything the project does, which parts have a map, how much of each you understand, and what the AI did not look at
-- **Terms**: words you may not know, explained where they appear
+- **Terms**: words you may not know, explained on the first card that uses them
 - One self-contained HTML file. No server and no account. The script runs on your machine, but the AI agent reads your code to make the map: check you are allowed to share it
 
 ## Install
@@ -32,7 +31,7 @@ Steps, for you or your agent:
 
 | You are | Ask for | You get |
 |---|---|---|
-| new to a repo | one short flow that crosses every layer | a walk with notes, then a quiz |
+| new to a repo | one short flow that crosses every layer | an explained walk, then a quiz |
 | the owner of code you no longer understand, or that an AI wrote | the quiz first | what you can and cannot explain |
 | documenting a system | several flows in one page, or as Markdown with a diagram; `check` in CI | docs that fail when they go stale |
 
@@ -60,7 +59,7 @@ uv run scripts/cfm.py build flow.json --root ~/my-repo --out flow.html
 uv run scripts/cfm.py build flow.json --root ~/my-repo --out docs/flow.md   # Mermaid diagram and a line per card (--code: with the code)
 ```
 
-After writing the notes, `stamp flow.json` records the code they describe. From then on `check flow.json` fails if that code changes, or if an arrow stops holding, so a map can live in CI (commit the JSON, and in the job: `git clone https://github.com/Gavince1803/code-flow-map /tmp/cfm && uv run /tmp/cfm/scripts/cfm.py check .code-flow-map/*.json`). Unstamped notes can go stale without notice.
+After writing the explanations, `stamp flow.json` records the code they describe. From then on `check flow.json` fails if that code changes, or if an arrow stops holding, so a map can live in CI (commit the JSON, and in the job: `git clone https://github.com/Gavince1803/code-flow-map /tmp/cfm && uv run /tmp/cfm/scripts/cfm.py check .code-flow-map/*.json`). Unstamped ones can go stale without notice.
 
 Try it on a real project: [examples/httpx-get.json](examples/httpx-get.json) maps `httpx.get()`, the one in the screenshot.
 
@@ -94,7 +93,7 @@ The scripts for Python and TypeScript are in [tests/accuracy](tests/accuracy), s
 - Static analysis. It does not see reflection, dependency injection, events or HTTP routes. Those links need a quote from the repo.
 - A quoted arrow (red) only means the quote exists. It can be irrelevant and the arrow false. `check` warns when no quote names the destination, which catches some cases, not all.
 - Secrets: credential files are never read, and values that look like secrets are redacted. It is a pattern filter. Read the page before sharing it.
-- The notes and quiz answers are written by the AI. The program checks that the lines they point to exist, not that they prove the answer: read them.
+- The explanations, the example and the quiz answers are written by the AI. The program checks that the quoted lines exist, not that they prove anything. The example is not run: read the code when it matters.
 - It explains how a flow works. It does not tell you what breaks if you change something: that needs nearly every call, and static analysis misses too many.
 - `guess` means only the name matches. In dynamic code that is a large share of calls.
 - The page contains the code it shows. Think before sharing a map of a private repo.

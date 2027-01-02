@@ -1177,7 +1177,7 @@ def cmd_draft(r, a):
             e = {"from": cards[x.key][0], "to": cards[y.key][0], "at": c.name, "line": c.line, "label": ""}
             if not any((q["from"], q["to"]) == (e["from"], e["to"]) for q in edges):
                 edges.append(e)
-    flow = {"title": s.qual, "summary": "", "cards": [{"id": i, "symbol": f"{x.qual}@{x.start}" if len(r.find(x.qual, x.file)) > 1 else x.qual, "file": x.file, "group": "", "note": ""} for i, x in cards.values()], "edges": edges, "quiz": []}
+    flow = {"title": s.qual, "summary": "", "example": "", "cards": [{"id": i, "symbol": f"{x.qual}@{x.start}" if len(r.find(x.qual, x.file)) > 1 else x.qual, "file": x.file, "group": "", "does": "", "here": "", "note": ""} for i, x in cards.values()], "edges": edges, "quiz": []}
     out = json.dumps(flow, ensure_ascii=False, indent=1)
     save(a.out, out) if a.out else print(out)
     if a.out:
@@ -1220,8 +1220,8 @@ def names_it(r, proof, card):
 def shape(flow):
     """The first field with the wrong type, or None."""
     for c in flow["cards"]:
-        if not all(isinstance(c.get(k, ""), str) for k in ("id", "symbol", "file", "name", "note")):
-            return "a card's id, symbol, file, name and note must be text"
+        if not all(isinstance(c.get(k, ""), str) for k in ("id", "symbol", "file", "name", "does", "here", "note")):
+            return "a card's id, symbol, file, name, does, here and note must be text"
         rng = c.get("ranges", [])
         if not (isinstance(rng, list) and all(isinstance(x, list) and len(x) == 2 and all(isinstance(n, int) for n in x) for x in rng)):
             return f"card '{c.get('id', '?')}': ranges must look like [[start, end]]"
@@ -1330,7 +1330,7 @@ def load_flow(r, path):
         now = c.pop("_print", None)
         if c.get("hash") and now and c["hash"] != now:
             flow.setdefault("stale", []).append(c.get("id"))
-        elif now and not c.get("hash") and (c.get("note") or c.get("warn")):
+        elif now and not c.get("hash") and any(c.get(k) for k in ("does", "here", "note", "warn")):
             stats["unstamped"] += 1
         c["now"] = now
     for e in flow["edges"]:
@@ -1394,7 +1394,7 @@ def load_flow(r, path):
             continue
         stats[e["trust"]] += 1
     check_quiz(r, flow, cards, errors)
-    said = " ".join([flow.get("summary", "")] + [c.get("note", "") + " " + c.get("warn", "") + " ".join(t for _, t, *_ in c.get("code", [])) for c in flow["cards"]]
+    said = " ".join([flow.get("summary", ""), str(flow.get("example", ""))] + [" ".join(c.get(k, "") for k in ("does", "here", "note", "warn")) + " ".join(t for _, t, *_ in c.get("code", [])) for c in flow["cards"]]
                     + [q.get("why", "") + " " + q.get("q", "") for q in flow.get("quiz", [])]).lower()
     for t in flow.get("terms", []):
         if not (t.get("term") and t.get("means")):
@@ -1441,6 +1441,8 @@ def check_quiz(r, flow, cards, errors):
                 print(f"warning, quiz {i}: the right option is much longer than the others, which gives it away", file=sys.stderr)
         else:
             errors.append(f"quiz {i}: \"answer\" must be the position of an option, a list of several positions, or the id of a card; an open question needs \"points\"")
+        if q.get("card") in cards and not cards[q["card"]].get("does"):
+            errors.append(f"quiz {i}: card '{q['card']}' has no \"does\": ask only about pieces the map explains")
         cite(r, i, q, errors)
     if len(quiz) > 2 and all(q.get("kind") == "one" for q in quiz):
         print("warning, quiz: only single-choice questions. Those can be passed by elimination: add an open one and a card one", file=sys.stderr)
@@ -1485,7 +1487,7 @@ def fold(c, marks):
         doc = set()
     code = [row for i, row in enumerate(c["code"]) if i not in doc]
     for i in doc:
-        c["code"][i].append(2)  # a docstring: stays hidden even while guessing
+        c["code"][i].append(1)  # a docstring
     n = len(code)
     if n <= 26:
         return
@@ -1569,7 +1571,8 @@ def markdown(data, out, code=False):
     for flow in data["flows"]:
         names = {c["id"]: c.get("name") or c.get("symbol", "").split("@")[0] or os.path.basename(c["file"]) for c in flow["cards"]}
         node = lambda i: "n_" + i.replace("-", "_")
-        md += [f"## {flow['title']}", "", flow.get("summary", ""), "", "```mermaid", "flowchart TD"]
+        example = [say("**Ejemplo** (ilustrativo, no se ha ejecutado): ", "**Example** (illustrative, not run): ") + flat(flow["example"]), ""] if flow.get("example") else []
+        md += [f"## {flow['title']}", "", flow.get("summary", ""), "", *example, "```mermaid", "flowchart TD"]
         groups = {}
         for i, c in enumerate(flow["cards"], 1):
             groups.setdefault(flat(c.get("group", "")), []).append(f'{node(c["id"])}["{i}. {safe(names[c["id"]])}"]')
@@ -1593,10 +1596,14 @@ def markdown(data, out, code=False):
                 link = c["file"]
             where_ = f"[`{c['file']}:{first}`](<{link}#L{first}>)"
             if not code:
-                line = f"{i}. **{names[c['id']]}** · {where_}" + (f": {flat(c['note'])}" if c.get("note") else "")
+                line = f"{i}. **{names[c['id']]}** · {where_}" + (f": {flat(c.get('does') or c['note'])}" if c.get("does") or c.get("note") else "")
                 md += [line + "\\", f"   ⚠️ {flat(c['warn'])}"] if c.get("warn") else [line]
                 continue
             md += [f"### {i}. {names[c['id']]}", "", where_, ""]
+            if c.get("does"):
+                md += [c["does"], ""]
+            if c.get("here"):
+                md += [say("En el ejemplo: ", "In the example: ") + flat(c["here"]), ""]
             if c.get("note"):
                 md += [c["note"], ""]
             if c.get("warn"):

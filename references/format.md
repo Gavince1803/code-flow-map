@@ -4,9 +4,10 @@
 {
   "title": "Qué pasa al puntuar una solicitud",
   "summary": "Una o dos frases.",
+  "example": "El caso concreto que sigue todo el recorrido, con valores.",
   "cards": [
-    {"id": "run", "symbol": "runScoring", "file": "src/jury/service.ts", "group": "Tribunal", "note": "Por qué existe."},
-    {"id": "routes", "file": "config/routes.yml", "ranges": [[10, 14]], "name": "routes.yml", "note": "Configuración, sin símbolo."}
+    {"id": "run", "symbol": "runScoring", "file": "src/jury/service.ts", "group": "Tribunal", "does": "Qué hace, en llano.", "here": "Qué le pasa aquí al ejemplo.", "note": "Por qué existe."},
+    {"id": "routes", "file": "config/routes.yml", "ranges": [[10, 14]], "name": "routes.yml", "does": "Dice qué dirección llama a qué función."}
   ],
   "edges": [
     {"from": "run", "to": "judge", "at": "ai.judge(", "label": "una por juez",
@@ -27,7 +28,8 @@
 - `id`: minúsculas, dígitos y guiones. `symbol`: el programa busca el código. `file`: si el nombre se repite.
 - Sin símbolo (SQL, YAML, plantillas): `file` y `ranges`.
 - Las funciones largas se pliegan solas y conservan las líneas de donde sale una flecha. `keep`: más líneas que conservar. `full: true`: no plegar.
-- Opcionales: `name`, `group`, `note`, `warn`, `col` (columna fija).
+- `does`: qué hace la pieza, en llano. `here`: qué le pasa al `example` del flujo en esta tarjeta. `note`: por qué existe o qué sorprende.
+- Opcionales: `name`, `group`, `here`, `note`, `warn`, `col` (columna fija). `does` es obligatorio en las tarjetas que tengan preguntas.
 
 ## edges
 - `at`: texto literal de la línea de donde sale. Si aparece varias veces, añade `line`.
@@ -71,8 +73,8 @@ Se pasa a `build` junto con los mapas: `build index.json pagar.json --out mapa.h
 
 ## terms
 
-`term` tal como aparece en una nota, una pregunta o el código: la página lo subraya y lo explica al tocarlo.
+`term` tal como aparece en una explicación, una pregunta o el código. La página lo explica abierto en la primera tarjeta donde sale y, en el resto, lo subraya y lo explica al tocarlo.
 
 ## `hash`
 
-Lo escribe `stamp`; no lo pongas a mano. Si el código de la tarjeta cambia, `check` falla hasta releer la nota y volver a sellar.
+Lo escribe `stamp`; no lo pongas a mano. Si el código de la tarjeta cambia, `check` falla hasta releer lo escrito (`does`, `here`, `note`) y volver a sellar.
