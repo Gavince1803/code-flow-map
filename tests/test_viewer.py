@@ -244,3 +244,39 @@ def test_front_page_opens_a_feature(tmp_path):
         assert "1 of 4 understood" in home.inner_text()
         assert not errors, errors
         browser.close()
+
+
+def test_the_text_panel_can_be_widened_and_remembers_it(tmp_path):
+    explained(tmp_path)
+    with sync.sync_playwright() as p:
+        browser, page, errors = open_page(p, build(tmp_path, "flow.json"))
+        width = lambda: page.locator("#rail").bounding_box()["width"]
+        start = width()
+
+        def drag(to):
+            box = page.locator("#grip").bounding_box()
+            page.mouse.move(box["x"] + box["width"] / 2, 400)
+            page.mouse.down()
+            page.mouse.move(to, 400, steps=5)
+            page.mouse.up()
+
+        drag(700)
+        assert abs(width() - 700) <= 2, width()
+        page.reload()
+        assert abs(width() - 700) <= 2, width()
+        drag(1430)
+        assert width() == 1440 - 360  # the map never disappears
+        page.set_viewport_size({"width": 900, "height": 900})
+        assert width() == 900 - 360
+        page.set_viewport_size({"width": 1440, "height": 900})
+        page.locator("#grip").dblclick()
+        assert width() == start
+        page.click("#next")
+        now = page.locator("article.now").get_attribute("data-id")
+        page.locator("#grip").focus()
+        page.keyboard.press("ArrowRight")
+        assert abs(width() - start - 40) <= 1 and page.locator("article.now").get_attribute("data-id") == now  # widens, does not walk
+        page.set_viewport_size({"width": 390, "height": 800})
+        assert not page.locator("#grip").is_visible() and width() == 390
+        assert not errors, errors
+        browser.close()
